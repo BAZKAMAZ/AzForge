@@ -41,7 +41,7 @@ namespace Forge
         LoadRoutine LoadThroughSlot()
         {
             void** const at = static_cast<void**>(GameModule::Resolve(GameAddress::kResolveSoundSlot));
-            return at != nullptr ? reinterpret_cast<LoadRoutine>(*at) : nullptr;
+            return at != nullptr ? CallCdecl<LoadRoutine>(*at) : nullptr;
         }
 
         // Voices started by a mod; stopped on unload.

@@ -15,6 +15,8 @@ window.AF_LANG_RU = {
   "nav.playground": "Песочница",
   "nav.github": "GitHub",
 
+  "site.wip": "Не является готовым продуктом",
+
   "hero.kicker": "Платформа модов для Azangara",
   "hero.h1": "Моды на Azangara<br><span class=\"hot\">теперь возможны</span>",
   "hero.lead": "Скачай AzForge — и играй с модами. Установщик сам подключит их к игре: без правки файлов и лишней настройки.",
@@ -24,10 +26,11 @@ window.AF_LANG_RU = {
   "hero.micro": "Windows",
   "hero.micro2": "Открытый исходный код",
 
-  "code.title": "Mod.cpp — минимальный мод",
+  "code.title": "Mod.cpp — пример мода",
   "code.comment": "// точка входа мода",
   "code.comment2": "// здесь начинается твой мод",
   "code.status": "Сборка: <b>0 ошибок</b>",
+  "code.try": "Протестировать в песочнице",
 
   "feat.kicker": "Возможности",
   "feat.h2": "Что умеет AzForge",

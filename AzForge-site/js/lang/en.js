@@ -16,6 +16,8 @@ window.AF_LANG_EN = {
   "nav.playground": "Playground",
   "nav.github": "GitHub",
 
+  "site.wip": "Not a finished product",
+
   "hero.kicker": "Mod platform for Azangara",
   "hero.h1": "Mods for Azangara<br><span class=\"hot\">are now possible</span>",
   "hero.lead": "Get AzForge and play with mods. The installer hooks everything into the game for you — no file editing, no manual setup.",
@@ -25,10 +27,11 @@ window.AF_LANG_EN = {
   "hero.micro": "Windows",
   "hero.micro2": "Open source",
 
-  "code.title": "Mod.cpp — a minimal mod",
+  "code.title": "Mod.cpp — showcase mod",
   "code.comment": "// mod entry point",
   "code.comment2": "// your mod starts here",
   "code.status": "Build: <b>0 errors</b>",
+  "code.try": "Try in Playground",
 
   "feat.kicker": "Features",
   "feat.h2": "What AzForge does",

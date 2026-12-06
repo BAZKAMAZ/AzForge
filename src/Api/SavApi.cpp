@@ -35,8 +35,7 @@ namespace Forge
 
         typedef void(__fastcall* WriteRoutine)(void* packs, void* unused, const char* path);
         typedef void*(__fastcall* PackDescAtRoutine)(void* packs, void* unused, int pack);
-        typedef int(__fastcall* MenuLoadFromScriptRoutine)(void* manager, void* unused,
-                                                           const char* menuId, const char* script);
+        typedef int(__stdcall* MenuLoadFromScriptRoutine)(const char* menuId, const char* script);
         typedef void(__fastcall* OpenLevelRoutine)(void* packs, void* unused, const char* levelId);
 
         struct Blocked
@@ -558,7 +557,7 @@ namespace Forge
                 return 0;
             }
 
-            if (load(manager, nullptr, GameAddress::kPalaceMenuId, script) == 0)
+            if (load(GameAddress::kPalaceMenuId, script) == 0)
             {
                 return Fail(mod, AMOD_FAIL_REFUSED, "'%s' would not build '%s'",
                             script, GameAddress::kPalaceMenuId);

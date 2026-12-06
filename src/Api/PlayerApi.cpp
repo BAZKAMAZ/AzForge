@@ -423,7 +423,7 @@ namespace Forge
             }
 
             g_driving.gameThink = now;
-            const EntityThinkRoutine mine = &ThinkThunk;
+            const EntityThinkRoutine mine = HostCallbackCdecl(&ThinkThunk);
             memcpy(player + GameAddress::kEntityThinkOffset, &mine, sizeof(mine));
         }
 
@@ -493,7 +493,7 @@ namespace Forge
             }
 
             g_dying.gameDie = now;
-            const DieRoutine mine = &DieThunk;
+            const DieRoutine mine = HostCallbackCdecl(&DieThunk);
             memcpy(player + GameAddress::kEntityHitHandlerOffset, &mine, sizeof(mine));
         }
 

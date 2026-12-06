@@ -10,8 +10,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/base.css">
-<link rel="stylesheet" href="css/home.css">
+<link rel="stylesheet" href="css/base.css?v=2">
+<link rel="stylesheet" href="css/home.css?v=3">
 </head>
 <body class="home" data-theme="dark" data-spotlight="on">
 
@@ -55,6 +55,7 @@
       <a href="#features" data-i18n="nav.features">Features</a>
       <a href="#install" data-i18n="nav.install">Install</a>
       <a href="docs/index.html" data-i18n="nav.docs">Documentation</a>
+      <a href="playground/index.html" data-i18n="nav.playground">Playground</a>
       <a href="https://github.com/BAZKAMAZ/AzForge" target="_blank" rel="noopener"><span data-i18n="nav.github">GitHub</span> <svg class="ext-ic"><use href="#i-ext"/></svg></a>
     </nav>
     <div class="top-actions">
@@ -75,9 +76,14 @@
     <a href="#features" data-i18n="nav.features">Features</a>
     <a href="#install" data-i18n="nav.install">Install</a>
     <a href="docs/index.html" data-i18n="nav.docs">Documentation</a>
+    <a class="nav-playground" href="playground/index.html" data-i18n="nav.playground">Playground</a>
     <a href="https://github.com/BAZKAMAZ/AzForge" target="_blank" rel="noopener"><span data-i18n="nav.github">GitHub</span> <svg class="ext-ic"><use href="#i-ext"/></svg></a>
   </div>
 </header>
+
+<div class="wip-bar" role="status">
+  <span class="wip-pill" data-i18n="site.wip">Not a finished product</span>
+</div>
 
 <main>
 <!-- Hero -->
@@ -90,6 +96,7 @@
       <div class="hero-btns">
         <a class="btn btn-primary" href="https://azforge-releases.gdnews2023.workers.dev/release/latest/AzForge-Setup.exe"><svg><use href="#i-dl"/></svg><span data-i18n="hero.install">Install</span></a>
         <a class="btn btn-ghost btn-docs" href="docs/index.html"><svg><use href="#i-book"/></svg><span data-i18n="hero.docs">Documentation</span></a>
+        <a class="btn btn-ghost btn-playground" href="playground/index.html"><svg><use href="#i-code"/></svg><span data-i18n="hero.playground">Playground</span></a>
         <a class="btn btn-ghost btn-gh" href="https://github.com/BAZKAMAZ/AzForge" target="_blank" rel="noopener"><svg><use href="#i-gh"/></svg><span data-i18n="nav.github">GitHub</span></a>
       </div>
       <p class="micro"><span data-i18n="hero.micro">Windows</span><i>·</i><span data-i18n="hero.micro2">Open source</span></p>
@@ -99,23 +106,65 @@
       <div class="code-inner">
         <div class="code-head">
           <span class="cd r"></span><span class="cd y"></span><span class="cd g"></span>
-          <span class="code-name" data-i18n="code.title">Mod.cpp — a minimal mod</span>
+          <span class="code-name" data-i18n="code.title">Mod.cpp — showcase mod</span>
           <button class="copy" type="button" data-copy="1" data-i18n-title="aria.copy" title="Copy code" aria-label="Copy code"><svg><use href="#i-copy"/></svg></button>
         </div>
 <pre><code id="heroCode"><span class="t-kw">#include</span> <span class="t-str">&lt;ForgeApi.h&gt;</span>
+<span class="t-kw">#include</span> <span class="t-str">&lt;math.h&gt;</span>
+<span class="t-kw">#include</span> <span class="t-str">&lt;string.h&gt;</span>
 
-<span class="t-cm" data-i18n="code.comment">// mod entry point</span>
+<span class="t-kw">static</span> <span class="t-kw">float</span> g_time = <span class="t-num">0.0f</span>;
+
+<span class="t-kw">static</span> <span class="t-kw">void</span> <span class="t-kw">__cdecl</span> OnLauncherOpen(<span class="t-type">AmodLauncherEvent</span>, <span class="t-kw">void</span>*, <span class="t-kw">void</span>*)
+{
+    Amod::Launcher::SetCaption(<span class="t-str">"Azangara: Mod edition"</span>);
+    Amod::Launcher::SetText(<span class="t-tag">AMOD_LAUNCHER_ID_PLAY</span>, <span class="t-str">"View changes"</span>);
+}
+
+<span class="t-kw">static</span> <span class="t-kw">void</span> <span class="t-kw">__cdecl</span> OnNewGameStyle(<span class="t-type">AmodMenuItem</span> item, <span class="t-kw">float</span> rgba[<span class="t-num">4</span>], <span class="t-kw">float</span> scale[<span class="t-num">2</span>], <span class="t-kw">void</span>*)
+{
+    (<span class="t-kw">void</span>)scale;
+    g_time += <span class="t-num">0.025f</span>;
+
+    rgba[<span class="t-num">0</span>] = <span class="t-num">0.52f</span> + <span class="t-num">0.48f</span> * sinf(g_time);
+    rgba[<span class="t-num">1</span>] = <span class="t-num">0.52f</span> + <span class="t-num">0.48f</span> * sinf(g_time + <span class="t-num">2.094f</span>);
+    rgba[<span class="t-num">2</span>] = <span class="t-num">0.52f</span> + <span class="t-num">0.48f</span> * sinf(g_time + <span class="t-num">4.188f</span>);
+    rgba[<span class="t-num">3</span>] = <span class="t-num">1.0f</span>;
+
+    <span class="t-kw">int</span> plank = <span class="t-num">7</span> + (<span class="t-kw">int</span>)lroundf(<span class="t-num">2.0f</span> * sinf(g_time * <span class="t-num">0.65f</span>));
+    Amod::Menu::Element(item)[<span class="t-str">"plank_width"</span>].Set(plank);
+}
+
+<span class="t-kw">static</span> <span class="t-type">AmodBonusTakeResult</span> <span class="t-kw">__cdecl</span> OnBonusTake(<span class="t-kw">const</span> <span class="t-type">AmodBonusTakeInfo</span>* info, <span class="t-kw">void</span>*)
+{
+    Amod::Bonuses::AwardPointsAt(<span class="t-num">5000</span>, info-&gt;position);
+
+    <span class="t-kw">if</span> (info &amp;&amp; info-&gt;name &amp;&amp; strcmp(info-&gt;name, <span class="t-str">"knife"</span>) == <span class="t-num">0</span>) {
+        <span class="t-kw">for</span> (<span class="t-kw">int</span> i = Amod::Monsters::Count() - <span class="t-num">1</span>; i &gt;= <span class="t-num">0</span>; --i)
+            Amod::Monsters::Kill(i);
+    }
+    <span class="t-kw">return</span> <span class="t-tag">AMOD_BONUS_TAKE_DEFAULT</span>;
+}
+
 <span class="t-tag">AMOD_EXPORT</span> <span class="t-kw">int</span> <span class="t-kw">__cdecl</span> AmodInit(<span class="t-kw">const</span> <span class="t-type">AmodApi</span>* api)
 {
-    <span class="t-kw">if</span> (!Attach(api))
-        <span class="t-kw">return</span> <span class="t-num">AMOD_ERROR_API_VERSION</span>;
+    <span class="t-kw">if</span> (!Amod::Attach(api)) <span class="t-kw">return</span> <span class="t-tag">AMOD_ERROR_API_VERSION</span>;
 
-    <span class="t-cm" data-i18n="code.comment2">// your mod starts here</span>
-    <span class="t-kw">return</span> <span class="t-num">AMOD_OK</span>;
+    Amod::Launcher::Subscribe(<span class="t-tag">AMOD_LAUNCHER_OPENED</span>, &amp;OnLauncherOpen);
+    Amod::Render::OnItemStyle(<span class="t-str">"ID_NEW_GAME"</span>, &amp;OnNewGameStyle);
+    Amod::Bonuses::OnTake(&amp;OnBonusTake);
+    <span class="t-kw">return</span> <span class="t-tag">AMOD_OK</span>;
 }
 
 <span class="t-tag">AMOD_EXPORT</span> <span class="t-kw">void</span> <span class="t-kw">__cdecl</span> AmodShutdown(<span class="t-kw">void</span>) { }</code></pre>
-        <div class="code-status"><span class="ok"></span><span data-i18n="code.status">Build: <b>0 errors</b></span></div>
+        <div class="code-status">
+          <span class="ok"></span>
+          <span data-i18n="code.status">Build: <b>0 errors</b></span>
+          <a class="code-try-btn btn-playground" href="playground/index.html?autorun=1">
+            <svg><use href="#i-play"/></svg>
+            <span data-i18n="code.try">Try in Playground</span>
+          </a>
+        </div>
       </div>
     </div>
   </div>
@@ -232,8 +281,8 @@
   </div>
 </footer>
 
-<script src="js/lang/ru.js"></script>
-<script src="js/lang/en.js"></script>
+<script src="js/lang/ru.js?v=3"></script>
+<script src="js/lang/en.js?v=3"></script>
 <script src="js/i18n.js"></script>
 <script src="js/home.js"></script>
 </body>

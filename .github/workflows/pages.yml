@@ -29,13 +29,40 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Assemble site
+        env:
+          COMPILER_URL: ${{ vars.AZFORGE_COMPILER_URL }}
         run: |
           mkdir -p _site
-          cp -r AzForge-site/. _site/
+          rsync -a --exclude=/playground/ AzForge-site/ _site/
+          if [ -d AzForge-site/playground ]; then
+            mkdir -p _site/playground
+            cp AzForge-site/playground/{index.html,playground.css,playground.js,azangara.js} _site/playground/
+            python3 - <<'PY'
+          import html
+          import os
+          from pathlib import Path
+          from urllib.parse import urlsplit
+
+          url = os.environ["COMPILER_URL"].strip()
+          if url:
+              parts = urlsplit(url)
+              if parts.scheme != "https" or not parts.hostname or parts.username or parts.password or parts.query or parts.fragment:
+                  raise SystemExit("AZFORGE_COMPILER_URL must be an HTTPS service URL")
+              page = Path("_site/playground/index.html")
+              marker = '<meta name="azforge-compiler" content="">'
+              markup = page.read_text(encoding="utf-8")
+              if markup.count(marker) != 1:
+                  raise SystemExit("Missing compiler endpoint in Playground HTML")
+              page.write_text(markup.replace(marker, f'<meta name="azforge-compiler" content="{html.escape(url)}">'), encoding="utf-8")
+          PY
+          fi
           cp -r res _site/res
           touch _site/.nojekyll
           sed -i 's|\.\./res/|res/|g' _site/index.html
           sed -i 's|\.\./\.\./res/|../res/|g' _site/docs/index.html
+          if [ -f _site/playground/index.html ]; then
+            sed -i 's|\.\./\.\./res/|../res/|g' _site/playground/index.html
+          fi
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

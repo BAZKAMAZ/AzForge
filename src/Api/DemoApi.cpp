@@ -129,7 +129,7 @@ namespace Forge
             }
 
             typedef void*(__cdecl* RecordRoutine)();
-            void* const record = reinterpret_cast<RecordRoutine>(*slot)();
+            void* const record = CallCdecl<RecordRoutine>(*slot)();
             if (record == nullptr ||
                 *static_cast<uint32_t*>(record) != GameAddress::kLevelRecordMagic)
             {
@@ -377,7 +377,7 @@ namespace Forge
             void** const scale = reinterpret_cast<void**>(Resolve(GameAddress::kTimeScaleSlot));
             if (scale != nullptr && *scale != nullptr)
             {
-                reinterpret_cast<TimeScaleRoutine>(*scale)(1.0f);
+                CallCdecl<TimeScaleRoutine>(*scale)(1.0f);
             }
 
             uint8_t* const mode = Resolve(GameAddress::kDemoMode);

@@ -277,7 +277,7 @@ namespace Forge
 
             // IUnknown::Release (vtable[2]).
             void** const vtable = *static_cast<void***>(surface);
-            const auto release = reinterpret_cast<uint32_t(__stdcall*)(void*)>(vtable[2]);
+            const auto release = CallStdcall<uint32_t(__stdcall*)(void*)>(vtable[2]);
             release(surface);
 
             WritePointer(texture, GameAddress::kTextureSurfaceOffset, nullptr);
@@ -470,8 +470,8 @@ namespace Forge
             }
 
             void** const vtable = *static_cast<void***>(surface);
-            const auto lock = reinterpret_cast<uint32_t(__stdcall*)(void*, uint32_t, void*, const void*, uint32_t)>(vtable[16]);
-            const auto unlock = reinterpret_cast<uint32_t(__stdcall*)(void*, uint32_t)>(vtable[17]);
+            const auto lock = CallStdcall<uint32_t(__stdcall*)(void*, uint32_t, void*, const void*, uint32_t)>(vtable[16]);
+            const auto unlock = CallStdcall<uint32_t(__stdcall*)(void*, uint32_t)>(vtable[17]);
 
             struct LockedRect
             {

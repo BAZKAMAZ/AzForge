@@ -199,9 +199,9 @@ namespace Forge
 
             if (*slot != nullptr)
             {
-                g_gameSetView = reinterpret_cast<SceneSetViewRoutine>(*slot);
+                g_gameSetView = CallCdecl<SceneSetViewRoutine>(*slot);
             }
-            *slot = reinterpret_cast<void*>(&SetViewThunk);
+            *slot = reinterpret_cast<void*>(HostCallbackCdecl(&SetViewThunk));
         }
 
         bool HoldUpdateHook()

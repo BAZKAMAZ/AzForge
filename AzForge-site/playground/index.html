@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AzForge — Interactive Mod Playground</title>
+<meta name="description" content="Write and test AzForge C++ mods live in your browser against the statically recompiled original Azangara engine in WebAssembly.">
+<meta name="theme-color" content="#080c15">
+<meta name="azforge-compiler" content="">
+<link rel="icon" href="../../res/AFhammer.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../css/base.css?v=2">
+<link rel="stylesheet" href="playground.css?v=5">
+</head>
+<body class="playground" data-theme="dark" data-spotlight="on">
+
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+  <symbol id="i-menu" viewBox="0 0 24 24"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><line x1="12" y1="2" x2="12" y2="4.5"/><line x1="12" y1="19.5" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="6.7" y2="6.7"/><line x1="17.3" y1="17.3" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="4.5" y2="12"/><line x1="19.5" y1="12" x2="22" y2="12"/><line x1="4.93" y1="19.07" x2="6.7" y2="17.3"/><line x1="17.3" y1="6.7" x2="19.07" y2="4.93"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></symbol>
+  <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 3l.7 1.8L21.5 5.5l-1.8.7L19 8l-.7-1.8-1.8-.7 1.8-.7L19 3z"/></symbol>
+  <symbol id="i-arrow-left" viewBox="0 0 24 24"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></symbol>
+  <symbol id="i-reset" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></symbol>
+  <symbol id="i-maximize" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></symbol>
+  <symbol id="i-ext" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></symbol>
+</svg>
+
+<div class="az-bg" aria-hidden="true">
+  <div class="az-blob b1"></div>
+  <div class="az-blob b2"></div>
+  <div class="az-blob b3"></div>
+  <div class="az-dots"></div>
+  <div class="az-dots-spot" id="dotSpot"></div>
+  <div class="az-ambient-spot" id="ambientSpot"></div>
+</div>
+
+<header class="topbar">
+  <div class="top-in">
+    <div class="brand-group">
+      <a class="brand" href="../index.html">
+        <img src="../../res/AFhammer.svg" alt="AzForge">
+        <span>AzForge</span>
+      </a>
+      <a class="pg-back-pill" href="../index.html">
+        <svg><use href="#i-arrow-left"/></svg>
+        <span id="lblBackHome">Back to Home</span>
+      </a>
+    </div>
+
+    <nav class="topnav">
+      <a href="../index.html#features" data-i18n="nav.features">Features</a>
+      <a href="../index.html#install" data-i18n="nav.install">Install</a>
+      <a href="../docs/index.html" data-i18n="nav.docs">Documentation</a>
+      <a href="index.html" class="active" data-i18n="nav.playground">Playground</a>
+      <a href="https://github.com/BAZKAMAZ/AzForge" target="_blank" rel="noopener"><span data-i18n="nav.github">GitHub</span> <svg class="ext-ic"><use href="#i-ext"/></svg></a>
+    </nav>
+
+    <div class="top-actions">
+      <button class="iconbtn spotbtn" id="spotBtn" type="button" title="Disable cursor spotlight" aria-label="Disable cursor spotlight">
+        <svg><use href="#i-sparkles"/></svg>
+      </button>
+      <button class="iconbtn" id="themeBtn" type="button" data-i18n-title="aria.theme" title="Toggle theme" aria-label="Toggle theme">
+        <svg class="ic-sun"><use href="#i-sun"/></svg>
+        <svg class="ic-moon"><use href="#i-moon"/></svg>
+      </button>
+      <button class="iconbtn burger" id="burger" type="button" data-i18n-title="aria.menu" title="Menu" aria-label="Menu">
+        <svg><use href="#i-menu"/></svg>
+      </button>
+      <div data-lang-switch></div>
+    </div>
+  </div>
+  <div class="mnav" id="mnav">
+    <a href="../index.html#features" data-i18n="nav.features">Features</a>
+    <a href="../index.html#install" data-i18n="nav.install">Install</a>
+    <a href="../docs/index.html" data-i18n="nav.docs">Documentation</a>
+    <a href="index.html" class="active" data-i18n="nav.playground">Playground</a>
+    <a href="https://github.com/BAZKAMAZ/AzForge" target="_blank" rel="noopener"><span data-i18n="nav.github">GitHub</span> <svg class="ext-ic"><use href="#i-ext"/></svg></a>
+  </div>
+</header>
+
+<div class="wip-bar" role="status">
+  <span class="wip-pill" data-i18n="site.wip">Not a finished product</span>
+</div>
+
+<main class="pg-shell">
+  <div class="pg-grid">
+    <!-- Left Column: Live C++ Mod Editor -->
+    <section class="pg-pane pg-editor-pane az-glass-card">
+      <span class="az-specular" aria-hidden="true"></span>
+      <div class="pg-toolbar">
+        <button class="btn btn-primary pg-btn-run" id="btnRunMod" type="button" title="Compile and apply Mod.cpp (Ctrl+Enter)">
+          <svg><use href="#i-play"/></svg>
+          <span id="lblRunMod">Build &amp; Run Mod</span>
+          <kbd>Ctrl+Enter</kbd>
+        </button>
+        <button class="btn btn-ghost pg-btn-sm" id="btnResetMod" type="button" title="Reset mod overrides and restore state">
+          <svg><use href="#i-reset"/></svg>
+          <span id="lblResetMod">Reset Mod</span>
+        </button>
+        <button class="iconbtn" id="btnCopyCode" type="button" title="Copy code" aria-label="Copy code">
+          <svg><use href="#i-copy"/></svg>
+        </button>
+        <label class="pg-stats-toggle" for="toggleStats" title="Show/hide viewport telemetry bar">
+          <input type="checkbox" id="toggleStats">
+          <span id="lblToggleStats">Stats</span>
+        </label>
+        <span class="pg-compile-status" id="compileStatus">Ready</span>
+      </div>
+
+      <div class="pg-editor-wrap">
+        <div class="pg-gutter" id="lineGutter" aria-hidden="true">1</div>
+        <div class="pg-code-stack">
+          <pre class="pg-code-hl" id="codeHighlight" aria-hidden="true"></pre>
+          <textarea id="codeEditor" class="pg-code-area" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Column: 1024x768 Authentic Recompiled game.exe WebAssembly Viewport -->
+    <section class="pg-pane pg-viewport-pane az-glass-card">
+      <span class="az-specular" aria-hidden="true"></span>
+      <div class="pg-stage" id="viewportStage">
+        <canvas id="canvas" width="1024" height="768" tabindex="0" oncontextmenu="event.preventDefault()"></canvas>
+
+        <!-- Authentic Win32 Modal Dialog Overlay driven directly by game.exe PE .rsrc (102 Launcher, 101 D3D8 Config, 104 Register) -->
+        <div class="pg-launcher-layer hidden" id="launcherLayer">
+          <div class="pg-win-dlg" id="launcherDialog" role="dialog" aria-labelledby="launcherCaption">
+            <div class="pg-win-titlebar">
+              <div class="pg-win-title">
+                <img src="../../res/AFhammer.svg" alt="" class="pg-win-icon">
+                <span id="launcherCaption">Azangara</span>
+              </div>
+              <button type="button" class="pg-win-close" id="btnLauncherClose" aria-label="Close">×</button>
+            </div>
+            <div class="pg-win-client" id="launcherClientArea"></div>
+          </div>
+        </div>
+
+        <!-- Boot / Asset Unpack Progress Overlay -->
+        <div class="pg-boot-overlay" id="bootOverlay">
+          <div class="pg-boot-card">
+            <div class="pg-boot-title" id="bootTitle">Loading...</div>
+            <div class="pg-boot-bar"><div class="pg-boot-fill" id="bootBarFill"></div></div>
+            <div class="pg-boot-sub" id="bootSub">Loading...</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="pg-viewport-foot hidden" id="viewportFoot" hidden>
+        <div class="pg-stat">
+          <span class="pg-stat-k" id="lblStatScene">Scene:</span>
+          <strong id="statScene">Start Launcher</strong>
+        </div>
+        <div class="pg-stat">
+          <span class="pg-stat-k">MEMFS:</span>
+          <strong id="statFsFiles">0 files</strong>
+        </div>
+        <div class="pg-stat">
+          <span class="pg-stat-k">WebGL2:</span>
+          <strong id="statRes">1024x768</strong>
+        </div>
+        <div class="pg-stat">
+          <span class="pg-stat-k">FPS:</span>
+          <strong id="statFps">60</strong>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bottom Full-Width: Live Game Console -->
+    <section class="pg-pane pg-console-pane az-glass-card">
+      <span class="az-specular" aria-hidden="true"></span>
+      <div class="pg-log-drawer">
+        <div class="pg-log-head">
+          <div class="pg-log-title">
+            <svg><use href="#i-terminal"/></svg>
+            <span id="lblLogTitle">Console</span>
+            <span class="pg-log-count" id="logCount">0</span>
+          </div>
+          <div class="pg-log-actions">
+            <button class="pg-chip-btn" id="btnClearLog" type="button">Clear</button>
+          </div>
+        </div>
+        <div class="pg-log-body" id="logOutput" role="log" aria-live="polite"></div>
+        <form class="pg-cmd-bar" id="consoleForm" autocomplete="off">
+          <span class="pg-cmd-prompt">&gt;</span>
+          <input type="text" id="consoleInput" class="pg-cmd-input" placeholder="Execute console command">
+          <button type="submit" class="pg-chip-btn pg-chip-accent" id="btnSendCmd">Run</button>
+        </form>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script src="../js/lang/en.js"></script>
+<script src="../js/lang/ru.js"></script>
+<script src="../js/i18n.js"></script>
+<script src="playground.js?v=9"></script>
+<script src="azangara.js?v=7"></script>
+</body>
+</html>

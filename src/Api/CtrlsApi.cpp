@@ -583,7 +583,7 @@ namespace Forge
         {
             const RecordFreeRoutine release = [] {
                 void** const slot = static_cast<void**>(GameModule::Resolve(GameAddress::kRecordFreeSlot));
-                return slot != nullptr ? reinterpret_cast<RecordFreeRoutine>(*slot) : nullptr;
+                return slot != nullptr ? CallCdecl<RecordFreeRoutine>(*slot) : nullptr;
                 }();
 
             for (auto it = g_doomed.begin(); it != g_doomed.end();)
@@ -642,14 +642,14 @@ namespace Forge
             {
                 claim.gameThink = Read<CtrlThinkRoutine>(ctrl, GameAddress::kEntityThinkOffset);
 
-                const CtrlThinkRoutine mine = &CtrlThinkThunk;
+                const CtrlThinkRoutine mine = HostCallbackCdecl(&CtrlThinkThunk);
                 memcpy(ctrl + GameAddress::kEntityThinkOffset, &mine, sizeof(mine));
             }
             if (Read<CtrlTouchRoutine>(ctrl, GameAddress::kEntityTouchHandlerOffset) != &CtrlTouchThunk)
             {
                 claim.gameTouch = Read<CtrlTouchRoutine>(ctrl, GameAddress::kEntityTouchHandlerOffset);
 
-                const CtrlTouchRoutine mineToo = &CtrlTouchThunk;
+                const CtrlTouchRoutine mineToo = HostCallbackCdecl(&CtrlTouchThunk);
                 memcpy(ctrl + GameAddress::kEntityTouchHandlerOffset, &mineToo, sizeof(mineToo));
             }
         }

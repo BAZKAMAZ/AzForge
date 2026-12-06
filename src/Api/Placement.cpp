@@ -122,9 +122,9 @@ namespace Forge
 
         if (*slot != nullptr)
         {
-            g_gameSpawn = reinterpret_cast<SpawnRoutine>(*slot);
+            g_gameSpawn = CallCdecl<SpawnRoutine>(*slot);
         }
-        *slot = reinterpret_cast<void*>(&SpawnThunk);
+        *slot = reinterpret_cast<void*>(HostCallbackCdecl(&SpawnThunk));
     }
 
     Placement::SpawnRoutine Placement::Spawner()

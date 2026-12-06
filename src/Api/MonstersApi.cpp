@@ -154,7 +154,7 @@ namespace Forge
         {
             void** const at = static_cast<void**>(GameModule::Resolve(slot));
             const auto routine = at != nullptr
-                ? reinterpret_cast<uint32_t(__cdecl*)(const char*)>(*at)
+                ? CallCdecl<uint32_t(__cdecl*)(const char*)>(*at)
                 : nullptr;
 
             return (routine != nullptr && name != nullptr && name[0] != '\0') ? routine(name) : 0;
@@ -1415,7 +1415,7 @@ namespace Forge
 
                 if (name != nullptr && Readable(name, 1) && movesLike == name)
                 {
-                    return reinterpret_cast<SpawnPlacementRoutine>(const_cast<void*>(creator));
+                    return CallCdecl<SpawnPlacementRoutine>(const_cast<void*>(creator));
                 }
             }
             return nullptr;
@@ -1812,7 +1812,7 @@ namespace Forge
 
                 if (back != nullptr)
                 {
-                    reinterpret_cast<void(__cdecl*)(void*)>(back)(self);
+                    CallCdecl<void(__cdecl*)(void*)>(back)(self);
                 }
                 return;
             }
@@ -1843,7 +1843,7 @@ namespace Forge
                 {
                     if (mine->gameThink != nullptr)
                     {
-                        reinterpret_cast<void(__cdecl*)(void*)>(mine->gameThink)(self);
+                        CallCdecl<void(__cdecl*)(void*)>(mine->gameThink)(self);
                     }
                     return;
                 }
@@ -1872,7 +1872,7 @@ namespace Forge
 
                 if (verdict == AMOD_MONSTER_ALSO_GAME && hung->gameThink != nullptr)
                 {
-                    reinterpret_cast<void(__cdecl*)(void*)>(hung->gameThink)(self);
+                    CallCdecl<void(__cdecl*)(void*)>(hung->gameThink)(self);
                 }
                 return;
             }
@@ -2047,7 +2047,7 @@ namespace Forge
                 }
             }
 
-            void* const mine = reinterpret_cast<void*>(&ThinkThunk);
+            void* const mine = reinterpret_cast<void*>(HostCallbackCdecl(&ThinkThunk));
             memcpy(entity + GameAddress::kEntityThinkOffset, &mine, sizeof(mine));
         }
 
@@ -2117,7 +2117,7 @@ namespace Forge
                 uint8_t* const entity = EntityOf(record);
                 if (entity != nullptr)
                 {
-                    void* const mine = reinterpret_cast<void*>(&ThinkThunk);
+                    void* const mine = reinterpret_cast<void*>(HostCallbackCdecl(&ThinkThunk));
                     memcpy(entity + GameAddress::kEntityThinkOffset, &mine, sizeof(mine));
                 }
             }
@@ -2317,7 +2317,7 @@ namespace Forge
 
             if (verdict == AMOD_MONSTER_ALSO_GAME && entry->speciesTouch != nullptr)
             {
-                reinterpret_cast<void(__cdecl*)(void*, void*, int)>(entry->speciesTouch)(self, other, side);
+                CallCdecl<void(__cdecl*)(void*, void*, int)>(entry->speciesTouch)(self, other, side);
             }
         }
 
@@ -2407,7 +2407,7 @@ namespace Forge
             memcpy(entity + GameAddress::kEntityTouchableOffset, &touchable, sizeof(touchable));
             memcpy(entity + GameAddress::kEntitySpawnOffset, &record, sizeof(record));
 
-            void* const think = reinterpret_cast<void*>(&ThinkThunk);
+            void* const think = reinterpret_cast<void*>(HostCallbackCdecl(&ThinkThunk));
             memcpy(entity + GameAddress::kEntityThinkOffset, &think, sizeof(think));
 
             void* const animation = body.animationId != 0
@@ -2437,7 +2437,7 @@ namespace Forge
             }
 
             // Touch: kind first, then actsLike.
-            void* const touch = reinterpret_cast<void*>(&KindTouchThunk);
+            void* const touch = reinterpret_cast<void*>(HostCallbackCdecl(&KindTouchThunk));
             memcpy(entity + GameAddress::kEntityTouchHandlerOffset, &touch, sizeof(touch));
             return entity;
         }
@@ -2544,7 +2544,7 @@ namespace Forge
                 found->gameThink = was;
             }
 
-            void* const mine = reinterpret_cast<void*>(&ThinkThunk);
+            void* const mine = reinterpret_cast<void*>(HostCallbackCdecl(&ThinkThunk));
             memcpy(entity + GameAddress::kEntityThinkOffset, &mine, sizeof(mine));
             return 1;
         }
@@ -2773,7 +2773,7 @@ namespace Forge
                     found->gameThink = was;
                 }
 
-                void* const mine = reinterpret_cast<void*>(&ThinkThunk);
+                void* const mine = reinterpret_cast<void*>(HostCallbackCdecl(&ThinkThunk));
                 memcpy(entity + GameAddress::kEntityThinkOffset, &mine, sizeof(mine));
             }
             return 1;

@@ -43,8 +43,8 @@
 
 .hero-grid {
   display: grid;
-  grid-template-columns: 1.05fr 0.95fr;
-  gap: 48px;
+  grid-template-columns: 0.92fr 1.08fr;
+  gap: 40px;
   align-items: center;
 }
 
@@ -197,14 +197,15 @@ body[data-theme="light"] .code-card {
 
 .code-card pre {
   font-family: var(--font-mono);
-  font-size: 13px;
-  line-height: 1.72;
-  padding: 20px 22px;
-  overflow-x: auto;
+  font-size: 12px;
+  line-height: 1.56;
+  padding: 16px 18px;
+  max-height: 430px;
+  overflow: auto;
   color: #e2e8f0;
   min-height: 96px;
 }
-.code-card pre::-webkit-scrollbar { height: 7px; }
+.code-card pre::-webkit-scrollbar { width: 7px; height: 7px; }
 .code-card pre::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.25); border-radius: 4px; }
 
 .t-cm { color: #64748b; font-style: italic; }
@@ -218,12 +219,13 @@ body[data-theme="light"] .code-card {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 11px 18px;
+  padding: 10px 16px;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
   background: rgba(255, 255, 255, 0.02);
   font-family: var(--font-mono);
   font-size: 12px;
   color: #94a3b8;
+  flex-wrap: wrap;
 }
 .code-status .ok {
   width: 7px;
@@ -233,6 +235,34 @@ body[data-theme="light"] .code-card {
   box-shadow: 0 0 8px rgba(52, 211, 153, 0.8);
 }
 .code-status b { color: #6ee7b7; font-weight: 600; }
+
+.code-try-btn {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 13px;
+  border-radius: 9px;
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #ffffff;
+  background: linear-gradient(90deg, #06b6d4, #6366f1);
+  box-shadow: 0 4px 16px rgba(14, 165, 233, 0.30);
+  transition: transform 0.16s ease, box-shadow 0.16s ease, filter 0.16s ease;
+  white-space: nowrap;
+}
+.code-try-btn:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.08);
+  box-shadow: 0 6px 20px rgba(99, 102, 241, 0.42);
+}
+.code-try-btn svg {
+  width: 12px;
+  height: 12px;
+  fill: currentColor;
+  stroke: none;
+}
 
 /* ---------- Секции ---------- */
 .sec {
@@ -412,6 +442,12 @@ body[data-theme="light"] .step .n {
   .topbar { padding: 10px 12px 0; }
   .topnav { display: none; }
   .burger { display: grid; }
+  .btn-playground,
+  .nav-playground { display: none !important; }
+}
+@media (hover: none) and (pointer: coarse) {
+  .btn-playground,
+  .nav-playground { display: none !important; }
 }
 @media (max-width: 600px) {
   .wrap { padding: 0 16px; }

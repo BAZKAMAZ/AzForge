@@ -838,9 +838,9 @@ namespace Forge
         FrameApi::AddInternalTick(&RememberFrame, true);
 
         g_asyncSlot = static_cast<AsyncKeyRoutine*>(GameModule::Resolve(kGetAsyncKeyStateSlot));
-        g_originalAsync = g_asyncSlot != nullptr ? *g_asyncSlot : nullptr;
+        g_originalAsync = g_asyncSlot != nullptr ? CallStdcall<AsyncKeyRoutine>(reinterpret_cast<void*>(*g_asyncSlot)) : nullptr;
 
-        if (g_originalAsync == nullptr || !SwapAsyncKey(&AsyncKeyDetour))
+        if (g_originalAsync == nullptr || !SwapAsyncKey(HostCallbackStdcall(&AsyncKeyDetour)))
         {
             g_originalAsync = nullptr;
             FORGE_LOG_WARN("The keyboard poll was not taken, so a mod cannot press a key on the player's behalf");

@@ -27,7 +27,7 @@ namespace Forge
             return reinterpret_cast<T>(GameModule::Resolve(address));
         }
 
-        typedef void(__fastcall* SaveRoutine)(void* manager);
+        typedef void(__fastcall* SaveRoutine)(void* manager, void* unused);
         typedef int(__fastcall* CastleOfLevelRoutine)(void* castleList, void* unused, const char* level);
         typedef void*(__fastcall* InsertSlotRoutine)(void* manager, void* unused, int score, int castle);
 
@@ -736,7 +736,7 @@ namespace Forge
                 return Fail(mod, AMOD_FAIL_NOT_HERE, "the score table is not up yet");
             }
 
-            save(manager);
+            save(manager, nullptr);
             return 1;
         }
     }

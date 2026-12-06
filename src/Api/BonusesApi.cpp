@@ -146,7 +146,7 @@ namespace Forge
         {
             void** const slot =
                 static_cast<void**>(GameModule::Resolve(GameAddress::kSpawnPlacementSlot));
-            return slot != nullptr ? reinterpret_cast<SpawnRoutine>(*slot) : nullptr;
+            return slot != nullptr ? CallCdecl<SpawnRoutine>(*slot) : nullptr;
         }
 
         uint32_t ResolveResource(uintptr_t slot, const char* name);
@@ -294,7 +294,7 @@ namespace Forge
         uint32_t ResolveResource(uintptr_t slot, const char* name)
         {
             void** const at = static_cast<void**>(GameModule::Resolve(slot));
-            const ResolveResourceRoutine routine = at != nullptr ? reinterpret_cast<ResolveResourceRoutine>(*at) : nullptr;
+            const ResolveResourceRoutine routine = at != nullptr ? CallCdecl<ResolveResourceRoutine>(*at) : nullptr;
 
             return (routine != nullptr && name != nullptr) ? routine(name) : 0;
         }
@@ -868,7 +868,7 @@ namespace Forge
 
         // Scoring.
 
-        typedef void(__thiscall* ScoreAddRoutine)(void* session, int points, const float* position);
+        typedef void(__fastcall* ScoreAddRoutine)(void* session, void* unused, int points, const float* position);
 
         int __cdecl ApiAwardPoints(AmodMod mod, int points, const float* position);
 
@@ -907,7 +907,7 @@ namespace Forge
 
             const ChainMessageRoutine message = reinterpret_cast<ChainMessageRoutine>(GameModule::Resolve(GameAddress::kChainMessage));
             void** const effectSlot = static_cast<void**>(GameModule::Resolve(GameAddress::kPlayEffectSlot));
-            const PlayEffectRoutine play = effectSlot != nullptr ? reinterpret_cast<PlayEffectRoutine>(*effectSlot) : nullptr;
+            const PlayEffectRoutine play = effectSlot != nullptr ? CallCdecl<PlayEffectRoutine>(*effectSlot) : nullptr;
 
             void* const messages = GameModule::Resolve(GameAddress::kChainMessages);
 
@@ -942,7 +942,7 @@ namespace Forge
                 return 0;
             }
 
-            score(session, points, position);
+            score(session, nullptr, points, position);
             return 1;
         }
 
@@ -1888,7 +1888,7 @@ namespace Forge
 
             if (verdict == AMOD_BONUS_TAKE_DEFAULT && points != 0 && session != nullptr && score != nullptr)
             {
-                score(session, points, taking.position);
+                score(session, nullptr, points, taking.position);
             }
 
             MarkTaken(self, record);
@@ -1973,8 +1973,8 @@ namespace Forge
             memcpy(entity + GameAddress::kEntityTouchableOffset, &touchable, sizeof(touchable));
             memcpy(entity + GameAddress::kEntitySpawnOffset, &record, sizeof(record));
 
-            const KindThinkRoutine think = &KindThinkThunk;
-            const KindTouchRoutine touch = &KindTouchThunk;
+            const KindThinkRoutine think = HostCallbackCdecl(&KindThinkThunk);
+            const KindTouchRoutine touch = HostCallbackCdecl(&KindTouchThunk);
             memcpy(entity + GameAddress::kEntityThinkOffset, &think, sizeof(think));
             memcpy(entity + GameAddress::kEntityTouchHandlerOffset, &touch, sizeof(touch));
             return entity;
@@ -2090,8 +2090,8 @@ namespace Forge
                 ? Read<int>(type, GameAddress::kBonusResPointsTakeOffset)
                 : 0;
 
-            const KindThinkRoutine mineThink = &KindThinkThunk;
-            const KindTouchRoutine mineTouch = &KindTouchThunk;
+            const KindThinkRoutine mineThink = HostCallbackCdecl(&KindThinkThunk);
+            const KindTouchRoutine mineTouch = HostCallbackCdecl(&KindTouchThunk);
             memcpy(entity + GameAddress::kEntityThinkOffset, &mineThink, sizeof(mineThink));
             memcpy(entity + GameAddress::kEntityTouchHandlerOffset, &mineTouch, sizeof(mineTouch));
             return true;

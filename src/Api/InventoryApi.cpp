@@ -29,7 +29,7 @@ namespace Forge
         {
             void** const at = static_cast<void**>(GameModule::Resolve(slot));
             const auto routine = at != nullptr
-                ? reinterpret_cast<uint32_t(__cdecl*)(const char*)>(*at)
+                ? CallCdecl<uint32_t(__cdecl*)(const char*)>(*at)
                 : nullptr;
 
             return (routine != nullptr && name != nullptr) ? routine(name) : 0;

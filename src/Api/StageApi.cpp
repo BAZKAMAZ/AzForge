@@ -114,7 +114,7 @@ namespace Forge
             memcpy(&states, scene + kSceneModelStatesOffset, sizeof(states));
 
             void** const vtable = *static_cast<void***>(manager);
-            const auto apply = reinterpret_cast<ApplyStatesRoutine>(vtable[kRenderApplyStates / sizeof(void*)]);
+            const auto apply = CallFastcall<ApplyStatesRoutine>(vtable[kRenderApplyStates / sizeof(void*)]);
             apply(manager, nullptr, states);
         }
 
@@ -396,7 +396,7 @@ namespace Forge
             }
 
             void** const vtable = *static_cast<void***>(manager);
-            const auto set = reinterpret_cast<SetTransformRoutine>(vtable[slot / sizeof(void*)]);
+            const auto set = CallFastcall<SetTransformRoutine>(vtable[slot / sizeof(void*)]);
             set(manager, nullptr, matrix);
         }
 
@@ -410,7 +410,7 @@ namespace Forge
             }
 
             void** const vtable = *static_cast<void***>(device);
-            const auto clear = reinterpret_cast<ClearRoutine>(vtable[kDeviceClear / sizeof(void*)]);
+            const auto clear = CallStdcall<ClearRoutine>(vtable[kDeviceClear / sizeof(void*)]);
 
             clear(device, 0, nullptr, 0x03, color, 1.0f, 0);
         }
@@ -493,9 +493,9 @@ namespace Forge
             // fatal box about it. Asking the device tells us which case this is: opening a scene
             // succeeds only when there was none.
             void** const vtable = *static_cast<void***>(device);
-            const auto begin = reinterpret_cast<SceneRoutine>(vtable[kDeviceBeginScene]);
-            const auto end = reinterpret_cast<SceneRoutine>(vtable[kDeviceEndScene]);
-            const auto show = reinterpret_cast<PresentRoutine>(vtable[kDevicePresent]);
+            const auto begin = CallStdcall<SceneRoutine>(vtable[kDeviceBeginScene]);
+            const auto end = CallStdcall<SceneRoutine>(vtable[kDeviceEndScene]);
+            const auto show = CallStdcall<PresentRoutine>(vtable[kDevicePresent]);
 
             if (begin == nullptr || end == nullptr || show == nullptr)
             {
@@ -582,10 +582,15 @@ namespace Forge
             return false;
         }
 
-        if (!WriteSlot(kAppStateRenderSlot, reinterpret_cast<void*>(&RenderDetour)) ||
-            !WriteSlot(kAppStateUpdateSlot, reinterpret_cast<void*>(&UpdateDetour)) ||
-            !WriteSlot(kAppStateShellSlot, reinterpret_cast<void*>(&ShellDetour)) ||
-            !WriteSlot(kAppStateLoadSlot, reinterpret_cast<void*>(&LoadDetour)))
+        g_gameRender = CallCdecl<RenderRoutine>(reinterpret_cast<void*>(g_gameRender));
+        g_gameUpdate = CallStdcall<UpdateRoutine>(reinterpret_cast<void*>(g_gameUpdate));
+        g_gameShell = CallCdecl<ShellRoutine>(reinterpret_cast<void*>(g_gameShell));
+        g_gameLoad = CallCdecl<LoadRoutine>(reinterpret_cast<void*>(g_gameLoad));
+
+        if (!WriteSlot(kAppStateRenderSlot, reinterpret_cast<void*>(HostCallbackCdecl(&RenderDetour))) ||
+            !WriteSlot(kAppStateUpdateSlot, reinterpret_cast<void*>(HostCallbackStdcall(&UpdateDetour))) ||
+            !WriteSlot(kAppStateShellSlot, reinterpret_cast<void*>(HostCallbackCdecl(&ShellDetour))) ||
+            !WriteSlot(kAppStateLoadSlot, reinterpret_cast<void*>(HostCallbackCdecl(&LoadDetour))))
         {
             FORGE_LOG_ERROR("The frame's slots would not be written");
             Uninstall();

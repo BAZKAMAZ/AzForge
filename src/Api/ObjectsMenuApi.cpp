@@ -1000,7 +1000,7 @@ namespace Forge
         {
             void** const vtable = *reinterpret_cast<void***>(object);
             typedef void (__fastcall* DestroyRoutine)(void* self, void* unused, int flags);
-            reinterpret_cast<DestroyRoutine>(vtable[destroySlot / sizeof(void*)])(
+            CallFastcall<DestroyRoutine>(vtable[destroySlot / sizeof(void*)])(
                 object, nullptr, 1);
         }
 
@@ -1034,7 +1034,7 @@ namespace Forge
             case ParseStyle::Virtual:
             {
                 void** const vtable = *reinterpret_cast<void***>(element);
-                const VirtualParseRoutine parse = reinterpret_cast<VirtualParseRoutine>(
+                const VirtualParseRoutine parse = CallFastcall<VirtualParseRoutine>(
                     vtable[GameAddress::kElementParseVtableSlot / sizeof(void*)]);
                 return Succeeded(parse(element, nullptr, parser));
             }

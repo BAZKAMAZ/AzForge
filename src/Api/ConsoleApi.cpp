@@ -180,7 +180,7 @@ namespace Forge
                 return false;
             }
 
-            g_cmdRegister(config, nullptr, name.c_str(), reinterpret_cast<void*>(&Dispatch));
+            g_cmdRegister(config, nullptr, name.c_str(), reinterpret_cast<void*>(HostCallbackCdecl(&Dispatch)));
             g_gameRegistered.insert(name);
             return true;
         }

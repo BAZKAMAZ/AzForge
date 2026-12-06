@@ -66,3 +66,15 @@ CMakeUserPresets.json
 # scratch for one chat, never committed
 handoff*.txt
 AFModConstructor/порядок.txt
+
+# Playground local game files, packed assets, compiled WASM & build intermediates
+AzForge-site/playground/Azangara/
+AzForge-site/playground/assets/
+AzForge-site/playground/azangara.wasm
+AzForge-site/playground/recomp/gen/
+AzForge-site/playground/recomp/obj/
+AzForge-site/playground/recomp/result.jpg
+
+# Private deployment & server tooling (account IDs, obfuscation rules, staged blobs)
+tools/cf-azforge-releases/
+tools/mod-compiler/

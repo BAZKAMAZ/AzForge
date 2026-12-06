@@ -876,7 +876,7 @@ namespace Forge
                 g_newRoom = nullptr;
             }
 
-            reinterpret_cast<RoomDeleteRoutine>(vtable[GameAddress::kRoomEditDeleteSlot])(room, nullptr, 1);
+            CallFastcall<RoomDeleteRoutine>(vtable[GameAddress::kRoomEditDeleteSlot])(room, nullptr, 1);
             return 1;
         }
 
@@ -1444,7 +1444,7 @@ namespace Forge
                         continue;
                     }
 
-                    reinterpret_cast<PlacementSlotRoutine>(slots[slot])(object, nullptr, cells, file, x, y);
+                    CallFastcall<PlacementSlotRoutine>(slots[slot])(object, nullptr, cells, file, x, y);
                 }
             }
         }
@@ -1628,7 +1628,7 @@ namespace Forge
                 : nullptr;
 
             return (vtable != nullptr && Readable(vtable, (GameAddress::kBrushLabelSlot + 1) * sizeof(void*)))
-                ? reinterpret_cast<BrushTextRoutine>(vtable[GameAddress::kBrushLabelSlot])(object, nullptr)
+                ? CallFastcall<BrushTextRoutine>(vtable[GameAddress::kBrushLabelSlot])(object, nullptr)
                 : nullptr;
         }
 
@@ -1689,7 +1689,7 @@ namespace Forge
                     continue;
                 }
 
-                const char key = reinterpret_cast<BrushKeyRoutine>(vtable[GameAddress::kBrushKeySlot])(object, nullptr);
+                const char key = CallFastcall<BrushKeyRoutine>(vtable[GameAddress::kBrushKeySlot])(object, nullptr);
 
                 snprintf(keyText, sizeof(keyText), GameText(GameAddress::kEditorKeyFormat),
                     key != '\0' ? key : ' ');
@@ -2322,15 +2322,15 @@ namespace Forge
             brush->user = desc->user;
             brush->object.assign(GameAddress::kBrushSize, 0);
 
-            brush->slots[0] = reinterpret_cast<void*>(&BrushDrawThunk);
-            brush->slots[1] = reinterpret_cast<void*>(&BrushCellThunk);
-            brush->slots[2] = reinterpret_cast<void*>(&BrushKeyThunk);
-            brush->slots[3] = reinterpret_cast<void*>(&BrushLabelThunk);
-            brush->slots[4] = reinterpret_cast<void*>(&BrushVariantsThunk);
-            brush->slots[5] = reinterpret_cast<void*>(&BrushPaintThunk);
-            brush->slots[6] = reinterpret_cast<void*>(&BrushDeleteThunk);
-            brush->slots[7] = reinterpret_cast<void*>(&BrushSaveThunk);
-            brush->slots[8] = reinterpret_cast<void*>(&BrushLoadThunk);
+            brush->slots[0] = reinterpret_cast<void*>(HostCallbackFastcall(&BrushDrawThunk));
+            brush->slots[1] = reinterpret_cast<void*>(HostCallbackFastcall(&BrushCellThunk));
+            brush->slots[2] = reinterpret_cast<void*>(HostCallbackFastcall(&BrushKeyThunk));
+            brush->slots[3] = reinterpret_cast<void*>(HostCallbackFastcall(&BrushLabelThunk));
+            brush->slots[4] = reinterpret_cast<void*>(HostCallbackFastcall(&BrushVariantsThunk));
+            brush->slots[5] = reinterpret_cast<void*>(HostCallbackFastcall(&BrushPaintThunk));
+            brush->slots[6] = reinterpret_cast<void*>(HostCallbackFastcall(&BrushDeleteThunk));
+            brush->slots[7] = reinterpret_cast<void*>(HostCallbackFastcall(&BrushSaveThunk));
+            brush->slots[8] = reinterpret_cast<void*>(HostCallbackFastcall(&BrushLoadThunk));
 
             uint8_t* const object = brush->object.data();
             void* const table = brush->slots;
@@ -2431,7 +2431,7 @@ namespace Forge
             typedef char(__fastcall * ByteRoutine)(void*, void*);
             typedef const char*(__fastcall * TextRoutine)(void*, void*);
 
-            const char* const label = reinterpret_cast<TextRoutine>(slots[3])(object, nullptr);
+            const char* const label = CallFastcall<TextRoutine>(slots[3])(object, nullptr);
 
             g_brushText[0] = '\0';
             strncpy_s(g_brushText, sizeof(g_brushText), label != nullptr ? label : "", sizeof(g_brushText) - 1);
@@ -2440,8 +2440,8 @@ namespace Forge
             filled.structSize = sizeof(filled);
             filled.label = g_brushText;
             filled.group = group;
-            filled.cell = static_cast<unsigned char>(reinterpret_cast<ByteRoutine>(slots[1])(object, nullptr));
-            filled.key = static_cast<unsigned char>(reinterpret_cast<ByteRoutine>(slots[2])(object, nullptr));
+            filled.cell = static_cast<unsigned char>(CallFastcall<ByteRoutine>(slots[1])(object, nullptr));
+            filled.key = static_cast<unsigned char>(CallFastcall<ByteRoutine>(slots[2])(object, nullptr));
             filled.isMine = BrushOf(object) != nullptr && BrushOf(object)->owner == Caller(mod) ? 1 : 0;
 
             if (Readable(object, GameAddress::kBrushColourOffset + 16))
@@ -2567,7 +2567,7 @@ namespace Forge
             strncpy_s(buffer, GameAddress::kBrushLabelSize, label, GameAddress::kBrushLabelSize - 1);
 
             void** const slots = *static_cast<void***>(object);
-            const char* const now = reinterpret_cast<BrushTextRoutine>(slots[GameAddress::kBrushLabelSlot])(object, nullptr);
+            const char* const now = CallFastcall<BrushTextRoutine>(slots[GameAddress::kBrushLabelSlot])(object, nullptr);
 
             return (now != nullptr && strcmp(now, label) == 0)
                 ? 1
@@ -2821,7 +2821,7 @@ namespace Forge
                 void* const object = list[index];
                 void** const slots = object != nullptr ? *static_cast<void***>(object) : nullptr;
 
-                if (slots != nullptr && static_cast<unsigned char>(reinterpret_cast<ByteRoutine>(slots[1])(object, nullptr)) == static_cast<unsigned char>(cell))
+                if (slots != nullptr && static_cast<unsigned char>(CallFastcall<ByteRoutine>(slots[1])(object, nullptr)) == static_cast<unsigned char>(cell))
                 {
                     return index;
                 }
@@ -3193,8 +3193,8 @@ namespace Forge
 
         if (keySlot != nullptr && VirtualProtect(keySlot, sizeof(void*), PAGE_READWRITE, &guard))
         {
-            g_originalOnKey = reinterpret_cast<EditorOnKeyRoutine>(*keySlot);
-            *keySlot = reinterpret_cast<void*>(&EditorOnKeyThunk);
+            g_originalOnKey = CallFastcall<EditorOnKeyRoutine>(*keySlot);
+            *keySlot = reinterpret_cast<void*>(HostCallbackFastcall(&EditorOnKeyThunk));
             VirtualProtect(keySlot, sizeof(void*), guard, &guard);
             g_onKeySlot = keySlot;
         }

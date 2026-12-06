@@ -224,10 +224,10 @@ namespace Forge
             ToViewport(x, y, w, h);
 
             void** const vtable = *static_cast<void***>(manager);
-            const auto setColour = reinterpret_cast<SetColourRoutine>(vtable[GameAddress::kRenderSetColour / sizeof(void*)]);
-            const auto setTexture = reinterpret_cast<SetSpriteTextureRoutine>(vtable[GameAddress::kRenderSetTexture / sizeof(void*)]);
-            const auto apply = reinterpret_cast<ApplyStatesRoutine>(vtable[GameAddress::kRenderApplyStates / sizeof(void*)]);
-            const auto draw = reinterpret_cast<DrawSpritePartRoutine>(vtable[GameAddress::kRenderDrawSprite2D / sizeof(void*)]);
+            const auto setColour = CallFastcall<SetColourRoutine>(vtable[GameAddress::kRenderSetColour / sizeof(void*)]);
+            const auto setTexture = CallFastcall<SetSpriteTextureRoutine>(vtable[GameAddress::kRenderSetTexture / sizeof(void*)]);
+            const auto apply = CallFastcall<ApplyStatesRoutine>(vtable[GameAddress::kRenderApplyStates / sizeof(void*)]);
+            const auto draw = CallFastcall<DrawSpritePartRoutine>(vtable[GameAddress::kRenderDrawSprite2D / sizeof(void*)]);
 
             const uint8_t* const scene = static_cast<const uint8_t*>(GameModule::Resolve(GameAddress::kScene));
 
@@ -278,7 +278,7 @@ namespace Forge
         T DeviceSlot(void* device, uintptr_t offset)
         {
             void** const vtable = *static_cast<void***>(device);
-            return reinterpret_cast<T>(vtable[offset / sizeof(void*)]);
+            return CallStdcall<T>(vtable[offset / sizeof(void*)]);
         }
 
         int __cdecl ApiDrawQuads(AmodMod mod, AmodTextureId texture, const AmodQuad* quads, int count)
@@ -713,7 +713,7 @@ namespace Forge
         // Slot holds the thunk once styling is in; sprites go through the same door as the game's.
         DrawSpriteRoutine ActiveSpriteDraw()
         {
-            return g_spriteSlot != nullptr ? reinterpret_cast<DrawSpriteRoutine>(*g_spriteSlot) : nullptr;
+            return g_spriteSlot != nullptr ? CallCdecl<DrawSpriteRoutine>(*g_spriteSlot) : nullptr;
         }
 
         bool SceneReady()
@@ -833,8 +833,8 @@ namespace Forge
             {
                 return;
             }
-            g_originalDraw = reinterpret_cast<DrawStyledTextRoutine>(current);
-            *g_drawSlot = reinterpret_cast<void*>(&DrawStyledTextThunk);
+            g_originalDraw = CallCdecl<DrawStyledTextRoutine>(current);
+            *g_drawSlot = reinterpret_cast<void*>(HostCallbackCdecl(&DrawStyledTextThunk));
         }
 
         // The game's real styled-text routine, so a mod's Render::Text draws through it whether
@@ -847,7 +847,7 @@ namespace Forge
             }
             if (g_drawSlot != nullptr && *g_drawSlot != nullptr)
             {
-                return reinterpret_cast<DrawStyledTextRoutine>(*g_drawSlot);
+                return CallCdecl<DrawStyledTextRoutine>(*g_drawSlot);
             }
             return nullptr;
         }
@@ -887,8 +887,8 @@ namespace Forge
             {
                 return;
             }
-            g_originalSprite = reinterpret_cast<DrawSpriteRoutine>(current);
-            *g_spriteSlot = reinterpret_cast<void*>(&DrawSpriteThunk);
+            g_originalSprite = CallCdecl<DrawSpriteRoutine>(current);
+            *g_spriteSlot = reinterpret_cast<void*>(HostCallbackCdecl(&DrawSpriteThunk));
         }
 
         void __cdecl DrawStaticTextThunk(void* a1, void* a2, int a3, void* a4, void* a5,
@@ -940,8 +940,8 @@ namespace Forge
             {
                 return;
             }
-            g_originalStaticText = reinterpret_cast<DrawStaticTextRoutine>(current);
-            *g_staticTextSlot = reinterpret_cast<void*>(&DrawStaticTextThunk);
+            g_originalStaticText = CallCdecl<DrawStaticTextRoutine>(current);
+            *g_staticTextSlot = reinterpret_cast<void*>(HostCallbackCdecl(&DrawStaticTextThunk));
         }
 
         // The render an element's vtable held before it was patched, found by the vtable.
@@ -1170,8 +1170,8 @@ namespace Forge
             {
                 continue;
             }
-            const ElementRenderRoutine original = reinterpret_cast<ElementRenderRoutine>(*slot);
-            *slot = reinterpret_cast<void*>(&ElementRenderThunk);
+            const ElementRenderRoutine original = CallFastcall<ElementRenderRoutine>(*slot);
+            *slot = reinterpret_cast<void*>(HostCallbackFastcall(&ElementRenderThunk));
             VirtualProtect(slot, sizeof(void*), previous, &previous);
             g_vtables.push_back(HookedVtable{ static_cast<void*>(slot), original });
         }

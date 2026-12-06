@@ -411,7 +411,7 @@ namespace Forge
             if (device != nullptr && vertices != nullptr)
             {
                 void** const vtable = *static_cast<void***>(device);
-                const auto release = reinterpret_cast<ReleaseVerticesRoutine>(vtable[GameAddress::kRenderDeviceReleaseVertices / sizeof(void*)]);
+                const auto release = CallThiscall<ReleaseVerticesRoutine>(vtable[GameAddress::kRenderDeviceReleaseVertices / sizeof(void*)]);
 
                 release(device, vertices);
             }
@@ -2032,7 +2032,7 @@ namespace Forge
             }
 
             void** const at = static_cast<void**>(GameModule::Resolve(GameAddress::kResolveTextureSlot));
-            const ResolveRoutine resolve = at != nullptr ? reinterpret_cast<ResolveRoutine>(*at) : nullptr;
+            const ResolveRoutine resolve = at != nullptr ? CallCdecl<ResolveRoutine>(*at) : nullptr;
 
             const uint32_t id = resolve != nullptr ? resolve(name) : 0;
             if (id != 0)
@@ -2056,7 +2056,7 @@ namespace Forge
             }
 
             void** const at = static_cast<void**>(GameModule::Resolve(GameAddress::kResolveTextureSlot));
-            const ResolveRoutine resolve = at != nullptr ? reinterpret_cast<ResolveRoutine>(*at) : nullptr;
+            const ResolveRoutine resolve = at != nullptr ? CallCdecl<ResolveRoutine>(*at) : nullptr;
             const uint32_t id = resolve != nullptr ? resolve(name) : 0;
 
             if (id != 0)
@@ -2380,7 +2380,7 @@ namespace Forge
         void ReleaseAnimation(uint8_t* animation)
         {
             void** const at = static_cast<void**>(GameModule::Resolve(GameAddress::kAnimReleaseSlot));
-            const AnimReleaseRoutine release = at != nullptr ? reinterpret_cast<AnimReleaseRoutine>(*at) : nullptr;
+            const AnimReleaseRoutine release = at != nullptr ? CallCdecl<AnimReleaseRoutine>(*at) : nullptr;
 
             if (release != nullptr)
             {
@@ -3061,7 +3061,7 @@ namespace Forge
             }
 
             void** const vtable = *static_cast<void***>(buffer);
-            const auto lock = reinterpret_cast<void* (__thiscall*)(void*)>(vtable[kBufferLockVertices / sizeof(void*)]);
+            const auto lock = CallThiscall<void* (__thiscall*)(void*)>(vtable[kBufferLockVertices / sizeof(void*)]);
 
             return lock(buffer);
         }
@@ -3203,7 +3203,7 @@ namespace Forge
         T DeviceCall(void* device, size_t offset)
         {
             void** const vtable = *static_cast<void***>(device);
-            return reinterpret_cast<T>(vtable[offset / sizeof(void*)]);
+            return CallStdcall<T>(vtable[offset / sizeof(void*)]);
         }
 
         Tracked* TrackedByRecord(const uint8_t* record)
@@ -3359,7 +3359,7 @@ namespace Forge
             }
 
             void** const vtable = *static_cast<void***>(device);
-            const auto draw = reinterpret_cast<void(__thiscall*)(void*, void*)>(vtable[GameAddress::kRenderDeviceDrawVertices / sizeof(void*)]);
+            const auto draw = CallThiscall<void(__thiscall*)(void*, void*)>(vtable[GameAddress::kRenderDeviceDrawVertices / sizeof(void*)]);
 
             draw(device, reinterpret_cast<void*>(Read<uintptr_t>(model, GameAddress::kModelVertexBufferOffset)));
         }
@@ -3536,9 +3536,9 @@ namespace Forge
                 return false;
             }
 
-            const SetTextureRoutine original = reinterpret_cast<SetTextureRoutine>(vtable[kSetTextureSlot]);
+            const SetTextureRoutine original = CallThiscall<SetTextureRoutine>(vtable[kSetTextureSlot]);
 
-            if (original == nullptr || !WriteVtableSlot(vtable, kSetTextureSlot, reinterpret_cast<void*>(&SetTextureThunk)))
+            if (original == nullptr || !WriteVtableSlot(vtable, kSetTextureSlot, reinterpret_cast<void*>(HostCallbackFastcall(&SetTextureThunk))))
             {
                 return false;
             }
@@ -3566,8 +3566,8 @@ namespace Forge
                 return false;
             }
 
-            const DrawVerticesRoutine original = reinterpret_cast<DrawVerticesRoutine>(vtable[kDrawVerticesSlot]);
-            if (original == nullptr || !WriteVtableSlot(vtable, kDrawVerticesSlot, reinterpret_cast<void*>(&DrawVerticesThunk)))
+            const DrawVerticesRoutine original = CallThiscall<DrawVerticesRoutine>(vtable[kDrawVerticesSlot]);
+            if (original == nullptr || !WriteVtableSlot(vtable, kDrawVerticesSlot, reinterpret_cast<void*>(HostCallbackFastcall(&DrawVerticesThunk))))
             {
                 return false;
             }
@@ -3759,8 +3759,8 @@ namespace Forge
             WatchTexture();
 
             void** const vtable = *static_cast<void***>(device);
-            const auto multiply = reinterpret_cast<MultiplyWorldRoutine>(vtable[GameAddress::kRenderDeviceMultiplyWorld / sizeof(void*)]);
-            const auto setTexture = reinterpret_cast<SetTextureRoutine>(vtable[kSetTextureSlot]);
+            const auto multiply = CallThiscall<MultiplyWorldRoutine>(vtable[GameAddress::kRenderDeviceMultiplyWorld / sizeof(void*)]);
+            const auto setTexture = CallThiscall<SetTextureRoutine>(vtable[kSetTextureSlot]);
 
             const bool watched = g_textureSeen;
             const uint32_t was = g_currentTexture;
@@ -3876,8 +3876,8 @@ namespace Forge
             }
 
             void** const vtable = *static_cast<void***>(device);
-            const auto setState = reinterpret_cast<DeviceStateRoutine>(vtable[GameAddress::kDeviceSetRenderState / sizeof(void*)]);
-            const auto setStage = reinterpret_cast<DeviceStageRoutine>(vtable[GameAddress::kDeviceSetStageState / sizeof(void*)]);
+            const auto setState = CallStdcall<DeviceStateRoutine>(vtable[GameAddress::kDeviceSetRenderState / sizeof(void*)]);
+            const auto setStage = CallStdcall<DeviceStageRoutine>(vtable[GameAddress::kDeviceSetStageState / sizeof(void*)]);
 
             if (setState == nullptr || setStage == nullptr)
             {
@@ -3927,10 +3927,10 @@ namespace Forge
             }
 
             void** const vtable = *static_cast<void***>(device);
-            const auto setState = reinterpret_cast<DeviceStateRoutine>(vtable[GameAddress::kDeviceSetRenderState / sizeof(void*)]);
-            const auto setLight = reinterpret_cast<DeviceLightRoutine>(vtable[GameAddress::kDeviceSetLight / sizeof(void*)]);
-            const auto enable = reinterpret_cast<DeviceLightEnableRoutine>(vtable[GameAddress::kDeviceLightEnable / sizeof(void*)]);
-            const auto setMaterial = reinterpret_cast<DeviceMaterialRoutine>(vtable[GameAddress::kDeviceSetMaterial / sizeof(void*)]);
+            const auto setState = CallStdcall<DeviceStateRoutine>(vtable[GameAddress::kDeviceSetRenderState / sizeof(void*)]);
+            const auto setLight = CallStdcall<DeviceLightRoutine>(vtable[GameAddress::kDeviceSetLight / sizeof(void*)]);
+            const auto enable = CallStdcall<DeviceLightEnableRoutine>(vtable[GameAddress::kDeviceLightEnable / sizeof(void*)]);
+            const auto setMaterial = CallStdcall<DeviceMaterialRoutine>(vtable[GameAddress::kDeviceSetMaterial / sizeof(void*)]);
 
             if (!on)
             {
@@ -3963,7 +3963,7 @@ namespace Forge
                 told = true;
 
                 typedef long(__stdcall* GetStateRoutine)(void* device, uint32_t state, uint32_t* value);
-                const auto getState = reinterpret_cast<GetStateRoutine>(vtable[GameAddress::kDeviceGetRenderState / sizeof(void*)]);
+                const auto getState = CallStdcall<GetStateRoutine>(vtable[GameAddress::kDeviceGetRenderState / sizeof(void*)]);
 
                 uint32_t vertexColour = 0;
                 uint32_t diffuse = 0;
@@ -4098,10 +4098,10 @@ namespace Forge
             WatchTexture();
 
             void** const vtable = *static_cast<void***>(device);
-            const auto setWorld = reinterpret_cast<SetWorldRoutine>(vtable[GameAddress::kRenderSetWorld / sizeof(void*)]);
-            const auto setTexture = reinterpret_cast<SetTextureRoutine>(vtable[kSetTextureSlot]);
-            const auto apply = reinterpret_cast<ApplyStatesRoutine>(vtable[GameAddress::kRenderApplyStates / sizeof(void*)]);
-            const auto setLighting = reinterpret_cast<SetLightingRoutine>(vtable[GameAddress::kRenderSetLighting / sizeof(void*)]);
+            const auto setWorld = CallThiscall<SetWorldRoutine>(vtable[GameAddress::kRenderSetWorld / sizeof(void*)]);
+            const auto setTexture = CallThiscall<SetTextureRoutine>(vtable[kSetTextureSlot]);
+            const auto apply = CallThiscall<ApplyStatesRoutine>(vtable[GameAddress::kRenderApplyStates / sizeof(void*)]);
+            const auto setLighting = CallThiscall<SetLightingRoutine>(vtable[GameAddress::kRenderSetLighting / sizeof(void*)]);
 
             // Scene_DrawModels clears lighting unless a mod enabled it, leaving the device to apply it normally.
             setLighting(device, 0);
@@ -4172,7 +4172,7 @@ namespace Forge
                     if (real != nullptr)
                     {
                         void** const table = *static_cast<void***>(real);
-                        const auto setState = reinterpret_cast<DeviceStateRoutine>(table[GameAddress::kDeviceSetRenderState / sizeof(void*)]);
+                        const auto setState = CallStdcall<DeviceStateRoutine>(table[GameAddress::kDeviceSetRenderState / sizeof(void*)]);
 
                         setState(real, GameAddress::kStateDepthWrite, wanted == AMOD_DRAW_BLEND_ADD ? 0 : 1);
                     }
@@ -4244,7 +4244,7 @@ namespace Forge
                     if (real != nullptr)
                     {
                         void** const table = *static_cast<void***>(real);
-                        const auto setState = reinterpret_cast<DeviceStateRoutine>(table[GameAddress::kDeviceSetRenderState / sizeof(void*)]);
+                        const auto setState = CallStdcall<DeviceStateRoutine>(table[GameAddress::kDeviceSetRenderState / sizeof(void*)]);
 
                         setState(real, GameAddress::kStateDepthWrite, 1);
                     }

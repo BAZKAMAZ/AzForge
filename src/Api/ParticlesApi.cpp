@@ -336,7 +336,7 @@ namespace Forge
             void** const at = static_cast<void**>(GameModule::Resolve(GameAddress::kParticleAttachUpdateSlot));
             if (at != nullptr)
             {
-                attach = reinterpret_cast<AttachUpdateRoutine>(*at);
+                attach = CallCdecl<AttachUpdateRoutine>(*at);
             }
             if (attach != nullptr && game != nullptr)
             {
@@ -511,15 +511,15 @@ namespace Forge
             void** const kindSlot = static_cast<void**>(GameModule::Resolve(GameAddress::kParticleAllocKindSlot));
             if (kindSlot != nullptr && *kindSlot != reinterpret_cast<void*>(&AllocKindThunk))
             {
-                g_gameAllocKind = reinterpret_cast<AllocKindRoutine>(*kindSlot);
-                *kindSlot = reinterpret_cast<void*>(&AllocKindThunk);
+                g_gameAllocKind = CallCdecl<AllocKindRoutine>(*kindSlot);
+                *kindSlot = reinterpret_cast<void*>(HostCallbackCdecl(&AllocKindThunk));
             }
 
             void** const trailSlot = static_cast<void**>(GameModule::Resolve(GameAddress::kParticleAllocTrailSlot));
             if (trailSlot != nullptr && *trailSlot != reinterpret_cast<void*>(&AllocTrailThunk))
             {
-                g_gameAllocTrail = reinterpret_cast<AllocTrailRoutine>(*trailSlot);
-                *trailSlot = reinterpret_cast<void*>(&AllocTrailThunk);
+                g_gameAllocTrail = CallCdecl<AllocTrailRoutine>(*trailSlot);
+                *trailSlot = reinterpret_cast<void*>(HostCallbackCdecl(&AllocTrailThunk));
             }
         }
 
@@ -887,7 +887,7 @@ namespace Forge
             if (IsUni(desc->kind))
             {
                 void** const at = static_cast<void**>(GameModule::Resolve(GameAddress::kParticleAllocTrailSlot));
-                const AllocTrailRoutine alloc = at != nullptr ? reinterpret_cast<AllocTrailRoutine>(*at) : nullptr;
+                const AllocTrailRoutine alloc = at != nullptr ? CallCdecl<AllocTrailRoutine>(*at) : nullptr;
                 if (alloc == nullptr)
                 {
                     return nullptr;
@@ -901,7 +901,7 @@ namespace Forge
                 }
 
                 void** const attachAt = static_cast<void**>(GameModule::Resolve(GameAddress::kParticleAttachUpdateSlot));
-                const AttachUpdateRoutine attach = attachAt != nullptr ? reinterpret_cast<AttachUpdateRoutine>(*attachAt) : nullptr;
+                const AttachUpdateRoutine attach = attachAt != nullptr ? CallCdecl<AttachUpdateRoutine>(*attachAt) : nullptr;
                 if (attach != nullptr)
                 {
                     attach(particle, GameModule::Resolve(GameAddress::kParticleTrailUpdate));
@@ -910,7 +910,7 @@ namespace Forge
             else
             {
                 void** const at = static_cast<void**>(GameModule::Resolve(GameAddress::kParticleAllocKindSlot));
-                const AllocKindRoutine alloc = at != nullptr ? reinterpret_cast<AllocKindRoutine>(*at) : nullptr;
+                const AllocKindRoutine alloc = at != nullptr ? CallCdecl<AllocKindRoutine>(*at) : nullptr;
                 if (alloc == nullptr)
                 {
                     return nullptr;
@@ -1089,14 +1089,14 @@ namespace Forge
             }
 
             void** const attachAt = static_cast<void**>(GameModule::Resolve(GameAddress::kParticleAttachUpdateSlot));
-            const AttachUpdateRoutine attach = attachAt != nullptr ? reinterpret_cast<AttachUpdateRoutine>(*attachAt) : nullptr;
+            const AttachUpdateRoutine attach = attachAt != nullptr ? CallCdecl<AttachUpdateRoutine>(*attachAt) : nullptr;
             if (attach == nullptr)
             {
                 ReleaseThinking(slot);
                 return 0;
             }
 
-            attach(particle, reinterpret_cast<void*>(&ThinkThunk));
+            attach(particle, reinterpret_cast<void*>(HostCallbackCdecl(&ThinkThunk)));
             return 1;
         }
 
@@ -1108,7 +1108,7 @@ namespace Forge
             }
 
             void** const attachAt = static_cast<void**>(GameModule::Resolve(GameAddress::kParticleAttachUpdateSlot));
-            const AttachUpdateRoutine attach = attachAt != nullptr ? reinterpret_cast<AttachUpdateRoutine>(*attachAt) : nullptr;
+            const AttachUpdateRoutine attach = attachAt != nullptr ? CallCdecl<AttachUpdateRoutine>(*attachAt) : nullptr;
 
             if (attach != nullptr && slot->game != nullptr)
             {

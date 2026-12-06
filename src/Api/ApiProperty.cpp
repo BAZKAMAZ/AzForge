@@ -17,7 +17,7 @@ namespace Forge
             {
                 void** const at = static_cast<void**>(GameModule::Resolve(slot));
                 const ResolveRoutine routine =
-                    at != nullptr ? reinterpret_cast<ResolveRoutine>(*at) : nullptr;
+                    at != nullptr ? CallCdecl<ResolveRoutine>(*at) : nullptr;
 
                 return (routine != nullptr && name != nullptr) ? routine(name) : 0;
             }

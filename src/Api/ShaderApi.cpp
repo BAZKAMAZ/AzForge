@@ -10,6 +10,7 @@
 #include "src/Api/TextureApi.h"
 #include "src/Core/ForgeLog.h"
 #include "src/Api/ShaderAsm.h"
+#include "src/Game/GameModule.h"
 
 namespace Forge
 {
@@ -95,7 +96,7 @@ namespace Forge
             }
 
             void** const vtable = *static_cast<void***>(device);
-            return reinterpret_cast<Fn>(vtable[slot]);
+            return CallStdcall<Fn>(vtable[slot]);
         }
 
         void* Device()
@@ -135,7 +136,7 @@ namespace Forge
             {
                 void** const vtable = *static_cast<void***>(buffer);
                 // Release
-                reinterpret_cast<uint32_t(__stdcall*)(void*)>(vtable[2])(buffer);
+                CallStdcall<uint32_t(__stdcall*)(void*)>(vtable[2])(buffer);
             }
         }
 
@@ -147,8 +148,8 @@ namespace Forge
             }
 
             void** const vtable = *static_cast<void***>(buffer);
-            const auto pointer = reinterpret_cast<void* (__stdcall*)(void*)>(vtable[3]);
-            const auto size = reinterpret_cast<uint32_t(__stdcall*)(void*)>(vtable[4]);
+            const auto pointer = CallStdcall<void* (__stdcall*)(void*)>(vtable[3]);
+            const auto size = CallStdcall<uint32_t(__stdcall*)(void*)>(vtable[4]);
 
             const uint32_t* const tokens = static_cast<const uint32_t*>(pointer(buffer));
             const uint32_t bytes = size(buffer);
