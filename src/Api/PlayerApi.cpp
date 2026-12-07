@@ -248,7 +248,7 @@ namespace Forge
                 memcpy(player + GameAddress::kPlayerFlagsOffset, &flags, sizeof(flags));
             }
 
-            die(player, crashed != 0 ? GameAddress::kPlayerDieKindCrashed : GameAddress::kPlayerDieKindPlain);
+            CallCdecl<DieRoutine>(reinterpret_cast<void*>(die))(player, crashed != 0 ? GameAddress::kPlayerDieKindCrashed : GameAddress::kPlayerDieKindPlain);
             return 1;
         }
 
@@ -281,7 +281,7 @@ namespace Forge
             flags |= GameAddress::kPlayerFlagOnFire;
             memcpy(player + GameAddress::kPlayerFlagsOffset, &flags, sizeof(flags));
 
-            die(player, 0);
+            CallCdecl<DieRoutine>(reinterpret_cast<void*>(die))(player, 0);
             return 1;
         }
 
@@ -384,7 +384,7 @@ namespace Forge
                 // Slot outlived the claim; fall back to game think.
                 if (driving.gameThink != nullptr)
                 {
-                    driving.gameThink(self);
+                    CallCdecl<EntityThinkRoutine>(reinterpret_cast<void*>(driving.gameThink))(self);
                 }
                 return;
             }
@@ -393,7 +393,7 @@ namespace Forge
             {
                 if (driving.gameThink != nullptr)
                 {
-                    driving.gameThink(self);
+                    CallCdecl<EntityThinkRoutine>(reinterpret_cast<void*>(driving.gameThink))(self);
                 }
             }
 
@@ -480,7 +480,7 @@ namespace Forge
 
             if (dying.gameDie != nullptr)
             {
-                dying.gameDie(self, kind);
+                CallCdecl<DieRoutine>(reinterpret_cast<void*>(dying.gameDie))(self, kind);
             }
         }
 

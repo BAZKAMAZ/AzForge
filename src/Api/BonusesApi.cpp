@@ -1767,7 +1767,7 @@ namespace Forge
                 // No handler left; borrowed keeps game tick.
                 if (borrowed && gameThink != nullptr)
                 {
-                    gameThink(entity);
+                    CallCdecl<KindThinkRoutine>(reinterpret_cast<void*>(gameThink))(entity);
                 }
                 return;
             }
@@ -1796,7 +1796,7 @@ namespace Forge
             // Borrowed: handler return decides if game tick still runs.
             if (borrowed && verdict == 0 && gameThink != nullptr)
             {
-                gameThink(entity);
+                CallCdecl<KindThinkRoutine>(reinterpret_cast<void*>(gameThink))(entity);
             }
 
             Standing* const still = StandingOn(record);
@@ -1873,7 +1873,7 @@ namespace Forge
             {
                 if (verdict == AMOD_BONUS_TAKE_DEFAULT && gameTouch != nullptr)
                 {
-                    gameTouch(entity, other, side);
+                    CallCdecl<KindTouchRoutine>(reinterpret_cast<void*>(gameTouch))(entity, other, side);
                 }
                 else if (verdict == AMOD_BONUS_TAKE_HANDLED)
                 {

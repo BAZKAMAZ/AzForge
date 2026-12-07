@@ -344,7 +344,7 @@ namespace Forge
             {
                 if (claim.gameThink != nullptr)
                 {
-                    claim.gameThink(self);
+                    CallCdecl<CtrlThinkRoutine>(reinterpret_cast<void*>(claim.gameThink))(self);
                 }
             }
 
@@ -407,7 +407,7 @@ namespace Forge
 
             if (verdict != AMOD_CTRL_TOUCH_HANDLED && claim.gameTouch != nullptr)
             {
-                claim.gameTouch(self, other, side);
+                CallCdecl<CtrlTouchRoutine>(reinterpret_cast<void*>(claim.gameTouch))(self, other, side);
             }
         }
 

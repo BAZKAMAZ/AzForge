@@ -363,7 +363,7 @@ namespace Forge
             set(device, 19, 5);
             set(device, 20, 6);
 
-            const auto bind = reinterpret_cast<SetSpriteTextureRoutine>(
+            const auto bind = CallFastcall<SetSpriteTextureRoutine>(
                 (*static_cast<void***>(manager))[GameAddress::kRenderSetTexture / sizeof(void*)]);
 
             bind(manager, nullptr, skin);

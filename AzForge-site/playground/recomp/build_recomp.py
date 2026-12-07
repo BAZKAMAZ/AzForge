@@ -122,6 +122,8 @@ EXPORTED_FUNCTIONS = [
     "_AzPlayground_UnloadMod",
     "_AzPlayground_IsModLoaded",
     "_AzPlayground_GetSubsystemCount",
+    "_AzPlayground_GdiMeasure",
+    "_AzPlayground_GdiTextOut",
 ]
 
 EXPORTED_RUNTIME_METHODS = [

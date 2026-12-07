@@ -36,7 +36,38 @@ jobs:
           rsync -a --exclude=/playground/ AzForge-site/ _site/
           if [ -d AzForge-site/playground ]; then
             mkdir -p _site/playground
-            cp AzForge-site/playground/{index.html,playground.css,playground.js,azangara.js} _site/playground/
+            cp AzForge-site/playground/{index.html,playground.css,playground.js,sdk-cpp-index.js,ide-fs.js,ide-share.js,ide-intellisense.js,ide-editor.js,azangara.js} _site/playground/
+            python3 - <<'PY'
+          import shutil, subprocess, tarfile, tempfile
+          from pathlib import Path
+
+          dst = Path("_site/playground/vendor/monaco/vs")
+          dst.mkdir(parents=True, exist_ok=True)
+          keep = (
+              "package/min/vs/loader.js",
+              "package/min/vs/editor/",
+              "package/min/vs/base/browser/ui/codicons/",
+              "package/min/vs/base/worker/",
+              "package/min/vs/basic-languages/cpp/",
+              "package/min/vs/basic-languages/ini/",
+          )
+          with tempfile.TemporaryDirectory() as td:
+              tgz_name = subprocess.check_output(
+                  ["npm", "pack", "monaco-editor@0.52.2", "--silent"],
+                  cwd=td, text=True
+              ).strip().splitlines()[-1].strip()
+              with tarfile.open(Path(td) / tgz_name, "r:gz") as tf:
+                  for m in tf.getmembers():
+                      if not m.isfile():
+                          continue
+                      if m.name == keep[0] or any(m.name.startswith(k) for k in keep[1:]):
+                          if ".nls." in m.name and not m.name.endswith(".nls.js"):
+                              continue
+                          out = dst / m.name[len("package/min/vs/"):]
+                          out.parent.mkdir(parents=True, exist_ok=True)
+                          with tf.extractfile(m) as src, open(out, "wb") as f:
+                              shutil.copyfileobj(src, f)
+          PY
             python3 - <<'PY'
           import html
           import os

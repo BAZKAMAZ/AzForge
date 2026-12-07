@@ -2132,20 +2132,45 @@ void D3d8_Init() {
 
 #ifdef __EMSCRIPTEN__
     if (g_glCtx <= 0) {
-        EmscriptenWebGLContextAttributes attrs;
-        emscripten_webgl_init_context_attributes(&attrs);
-        attrs.alpha = false;
-        attrs.depth = true;
-        attrs.stencil = true;
-        attrs.antialias = true;
-        attrs.premultipliedAlpha = false;
-        attrs.preserveDrawingBuffer = true;
-        attrs.majorVersion = 2;
-        attrs.minorVersion = 0;
+        struct GlAttempt {
+            bool antialias;
+            bool stencil;
+            const char* label;
+        };
+        static const GlAttempt kAttempts[] = {
+            { true,  true,  "default (antialias + stencil)" },
+            { false, true,  "fallback (no antialias)" },
+            { false, false, "minimal (no antialias, no stencil)" },
+        };
+        for (int i = 0; i < 3; ++i) {
+            EmscriptenWebGLContextAttributes attrs;
+            emscripten_webgl_init_context_attributes(&attrs);
+            attrs.alpha = false;
+            attrs.depth = true;
+            attrs.stencil = kAttempts[i].stencil;
+            attrs.antialias = kAttempts[i].antialias;
+            attrs.premultipliedAlpha = false;
+            attrs.preserveDrawingBuffer = true;
+            attrs.majorVersion = 2;
+            attrs.minorVersion = 0;
 
-        g_glCtx = emscripten_webgl_create_context("#canvas", &attrs);
+            g_glCtx = emscripten_webgl_create_context("#canvas", &attrs);
+            if (g_glCtx > 0) {
+                if (i > 0) {
+                    EM_ASM({
+                        var lbl = UTF8ToString($0);
+                        console.warn("[D3D8] WebGL 2.0 initialized using " + lbl);
+                        if (window.AzOnWebGlWarning) window.AzOnWebGlWarning("WebGL 2.0 context created with " + lbl);
+                    }, kAttempts[i].label);
+                }
+                break;
+            }
+        }
         if (g_glCtx <= 0) {
-            EM_ASM({ console.error("[D3D8] Failed to create WebGL2 context on #canvas!"); });
+            EM_ASM({
+                console.error("[D3D8] Failed to create WebGL 2.0 context on #canvas after fallback attempts.");
+                if (window.AzOnWebGlError) window.AzOnWebGlError("emscripten_webgl_create_context failed (tried default, no-antialias, no-stencil)");
+            });
             return;
         }
     }
@@ -2163,7 +2188,14 @@ void D3d8_Init() {
         if (!linked) {
             char log[1024] = {};
             glGetProgramInfoLog(g_prog, sizeof(log) - 1, nullptr, log);
-            EM_ASM({ console.error("[D3D8] Shader link error:", UTF8ToString($0)); }, log);
+            EM_ASM({
+                var detail = UTF8ToString($0);
+                console.error("[D3D8] Shader link error:", detail);
+                if (window.AzOnWebGlError) window.AzOnWebGlError("Shader link error: " + detail);
+            }, log);
+            glDeleteShader(vs);
+            glDeleteShader(fs);
+            return;
         }
     }
     glDeleteShader(vs);

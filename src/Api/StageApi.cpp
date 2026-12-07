@@ -53,10 +53,24 @@ namespace Forge
         AmodStageApi g_table = {};
 
         void** g_vtable = nullptr;
+        void* g_rawRender = nullptr;
+        void* g_rawUpdate = nullptr;
+        void* g_rawShell = nullptr;
+        void* g_rawLoad = nullptr;
         RenderRoutine g_gameRender = nullptr;
         UpdateRoutine g_gameUpdate = nullptr;
         ShellRoutine g_gameShell = nullptr;
         LoadRoutine g_gameLoad = nullptr;
+
+        bool SlotMatchesExpected(void* slotPtr, uintptr_t expectedVa)
+        {
+#ifdef __EMSCRIPTEN__
+            return reinterpret_cast<uintptr_t>(slotPtr) == expectedVa ||
+                   slotPtr == GameModule::Resolve(expectedVa);
+#else
+            return slotPtr == GameModule::Resolve(expectedVa);
+#endif
+        }
 
         // Who holds each half, and what to call instead.
         struct Holder
@@ -566,26 +580,28 @@ namespace Forge
             return false;
         }
 
-        g_gameRender = reinterpret_cast<RenderRoutine>(g_vtable[kAppStateRenderSlot / sizeof(void*)]);
-        g_gameUpdate = reinterpret_cast<UpdateRoutine>(g_vtable[kAppStateUpdateSlot / sizeof(void*)]);
-        g_gameShell = reinterpret_cast<ShellRoutine>(g_vtable[kAppStateShellSlot / sizeof(void*)]);
-        g_gameLoad = reinterpret_cast<LoadRoutine>(g_vtable[kAppStateLoadSlot / sizeof(void*)]);
+        g_rawRender = g_vtable[kAppStateRenderSlot / sizeof(void*)];
+        g_rawUpdate = g_vtable[kAppStateUpdateSlot / sizeof(void*)];
+        g_rawShell = g_vtable[kAppStateShellSlot / sizeof(void*)];
+        g_rawLoad = g_vtable[kAppStateLoadSlot / sizeof(void*)];
 
-        if (g_gameRender != GameModule::Resolve(kAppRenderFrame) ||
-            g_gameUpdate != GameModule::Resolve(kAppUpdateFrame) ||
-            g_gameShell != GameModule::Resolve(kAppShellFrame) ||
-            g_gameLoad != GameModule::Resolve(kMainLoadDataPak))
+        if (!SlotMatchesExpected(g_rawRender, kAppRenderFrame) ||
+            !SlotMatchesExpected(g_rawUpdate, kAppUpdateFrame) ||
+            !SlotMatchesExpected(g_rawShell, kAppShellFrame) ||
+            !SlotMatchesExpected(g_rawLoad, kMainLoadDataPak))
         {
             FORGE_LOG_WARN("The frame's two slots hold something else, so the stage interface is "
                            "not offered");
             g_vtable = nullptr;
+            g_rawRender = g_rawUpdate = g_rawShell = g_rawLoad = nullptr;
             return false;
         }
 
-        g_gameRender = CallCdecl<RenderRoutine>(reinterpret_cast<void*>(g_gameRender));
-        g_gameUpdate = CallStdcall<UpdateRoutine>(reinterpret_cast<void*>(g_gameUpdate));
-        g_gameShell = CallCdecl<ShellRoutine>(reinterpret_cast<void*>(g_gameShell));
-        g_gameLoad = CallCdecl<LoadRoutine>(reinterpret_cast<void*>(g_gameLoad));
+        g_gameRender = CallCdecl<RenderRoutine>(g_rawRender);
+        g_gameUpdate = CallStdcall<UpdateRoutine>(g_rawUpdate);
+        g_gameShell = CallCdecl<ShellRoutine>(g_rawShell);
+        g_gameLoad = CallCdecl<LoadRoutine>(g_rawLoad);
+        g_loaded = false;
 
         if (!WriteSlot(kAppStateRenderSlot, reinterpret_cast<void*>(HostCallbackCdecl(&RenderDetour))) ||
             !WriteSlot(kAppStateUpdateSlot, reinterpret_cast<void*>(HostCallbackStdcall(&UpdateDetour))) ||
@@ -630,29 +646,38 @@ namespace Forge
 
         if (g_vtable != nullptr)
         {
-            if (g_gameRender != nullptr)
+            if (g_rawRender != nullptr)
             {
-                WriteSlot(kAppStateRenderSlot, reinterpret_cast<void*>(g_gameRender));
+                WriteSlot(kAppStateRenderSlot, g_rawRender);
             }
-            if (g_gameUpdate != nullptr)
+            if (g_rawUpdate != nullptr)
             {
-                WriteSlot(kAppStateUpdateSlot, reinterpret_cast<void*>(g_gameUpdate));
+                WriteSlot(kAppStateUpdateSlot, g_rawUpdate);
             }
-            if (g_gameShell != nullptr)
+            if (g_rawShell != nullptr)
             {
-                WriteSlot(kAppStateShellSlot, reinterpret_cast<void*>(g_gameShell));
+                WriteSlot(kAppStateShellSlot, g_rawShell);
             }
-            if (g_gameLoad != nullptr)
+            if (g_rawLoad != nullptr)
             {
-                WriteSlot(kAppStateLoadSlot, reinterpret_cast<void*>(g_gameLoad));
+                WriteSlot(kAppStateLoadSlot, g_rawLoad);
             }
         }
 
         g_vtable = nullptr;
+        g_rawRender = nullptr;
+        g_rawUpdate = nullptr;
+        g_rawShell = nullptr;
+        g_rawLoad = nullptr;
         g_gameRender = nullptr;
         g_gameUpdate = nullptr;
         g_gameShell = nullptr;
         g_gameLoad = nullptr;
+        g_inUpdate = false;
+        g_inRender = false;
+        g_inShell = false;
+        g_inLoad = false;
+        g_loaded = false;
         g_table = AmodStageApi{};
     }
 

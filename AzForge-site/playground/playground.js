@@ -18,7 +18,8 @@
   var IS_LOCALHOST = (window.location.hostname === "127.0.0.1" || window.location.hostname === "localhost");
   var USE_LOCAL_ASSETS = /[?&]local=1(?:&|$)/.test(window.location.search) ||
     (IS_LOCALHOST && !/[?&]remote=1(?:&|$)/.test(window.location.search));
-  var WASM_CACHE_ABI = "dylink-v7";
+  var WASM_CACHE_ABI = "dylink-v10";
+  var SIMULATE_NO_WEBGL = IS_LOCALHOST && /[?&]nowebgl=1(?:&|$)/.test(window.location.search);
   var AUTO_RUN_MOD = /[?&]autorun=1(?:&|$)/.test(window.location.search);
   var sessionPromise = null;
   var sessionData = null;
@@ -338,6 +339,7 @@
     var next = document.body.getAttribute("data-theme") === "light" ? "dark" : "light";
     document.body.setAttribute("data-theme", next);
     try { localStorage.setItem("af-theme", next); } catch (e) {}
+    if (window.AzIde) window.AzIde.setTheme(next);
   });
 
   var spotBtn = $("#spotBtn"), bg = $(".az-bg"), cards = $$(".az-glass-card");
@@ -489,6 +491,7 @@
     if ($("#btnClearLog")) $("#btnClearLog").textContent = T("Очистить", "Clear");
     if ($("#btnSendCmd")) $("#btnSendCmd").textContent = T("Ввод", "Run");
     if ($("#lblStatScene")) $("#lblStatScene").textContent = T("Сцена:", "Scene:");
+    if (window.AzIde) window.AzIde.applyI18n();
   }
   applyPlaygroundI18n();
 
@@ -651,6 +654,10 @@
         el.disabled = !c.enabled;
         el.addEventListener("click", function () {
           unlockWebAudio();
+          if (c.id === 1011 && !webglState.ok) {
+            showWebGlErrorOverlay(webglState.detail, true);
+            return;
+          }
           if (c.id === 1011 && !runtimeState.audioMounted && audioMountPromise) {
             var origLabel = el.textContent;
             el.disabled = true;
@@ -735,12 +742,27 @@
     var stage = $("#viewportStage");
     var cvs = $("#canvas");
     if (!stage || !cvs) return;
-    if (viewportLogicalW > 0 && viewportLogicalH > 0) {
-      stage.style.aspectRatio = viewportLogicalW + " / " + viewportLogicalH;
+    var sw = stage.clientWidth;
+    var sh = stage.clientHeight;
+    if (sw < 4 || sh < 4) return;
+    var ratio = (viewportLogicalW > 0 && viewportLogicalH > 0)
+      ? (viewportLogicalW / viewportLogicalH)
+      : (4 / 3);
+    var fitW = Math.min(sw, sh * ratio);
+    var fitH = fitW / ratio;
+    cvs.style.width = Math.max(1, Math.floor(fitW)) + "px";
+    cvs.style.height = Math.max(1, Math.floor(fitH)) + "px";
+
+    var dlg = $("#launcherDialog");
+    if (dlg) {
+      var dw = dlg.offsetWidth || 536;
+      var dh = dlg.offsetHeight || 384;
+      var sc = Math.min(1, Math.max(0.38, Math.min((sw - 14) / dw, (sh - 14) / dh)));
+      dlg.style.transform = sc < 0.995 ? ("scale(" + sc.toFixed(3) + ")") : "";
+      dlg.style.transformOrigin = "center center";
     }
-    cvs.style.width = "100%";
-    cvs.style.height = "100%";
   }
+  window.AzFitCanvas = fitCanvasToStage;
   window.addEventListener("resize", fitCanvasToStage);
   if (typeof ResizeObserver !== "undefined" && $("#viewportStage")) {
     new ResizeObserver(fitCanvasToStage).observe($("#viewportStage"));
@@ -789,17 +811,42 @@
     runtimeState.inLauncher = true;
     window._azDlgCmdQueue = [];
 
-    var bootPath = stagedModPath;
-    window.Module.ccall("AzPlayground_Boot", "number", ["string"], [bootPath], { async: true }).then(function (ok) {
+    var hasStaged = !!stagedModPath;
+    var bootPath = (stagedModPath && stagedModPhase === "before-launcher") ? stagedModPath : "";
+    activeBootPhase = bootPath ? "before-launcher" : "";
+    if (!bootPath && stagedModPhase !== "after-boot") {
+      activeModUsesStage = false;
+    }
+    if (hasStaged && window.AzIdeFs && window.Module && window.Module.FS) {
+      mountedResmodCount = window.AzIdeFs.mountResmodToMemfs(window.Module.FS, stagedModPrefix);
+    } else if (!hasStaged && window.AzIdeFs && window.Module && window.Module.FS) {
+      window.AzIdeFs.clearResmodFromMemfs(window.Module.FS);
+      mountedResmodCount = 0;
+    }
+    window.Module.ccall("AzPlayground_Boot", "number", ["string"], [bootPath], { async: true }).then(async function (ok) {
       runtimeState.bootInFlight = false;
       if (ok === 1) {
-        runtimeState.engineInited = true;
         runtimeState.inLauncher = false;
         renderWin32Dialog(null);
+        var sceneEl = $("#statScene");
+        if (sceneEl && (sceneEl.textContent === "Start Launcher" || sceneEl.textContent === "Стартовый лаунчер")) {
+          sceneEl.textContent = (stagedModPath && stagedModPhase === "before-launcher")
+            ? "Stage / Running"
+            : "Running";
+        }
         var verified = ccallInt("AzPlayground_VerifyForgeApi", [], []);
         var subsysCnt = ccallInt("AzPlayground_GetSubsystemCount", [], []);
         if (runtimeState.faulted) return;
         appendLog("[Engine] game.exe::Game_Init() -> OK (AzForge " + subsysCnt + " subsystems, verified=" + verified + ")", "ok");
+        if (stagedModPath && stagedModPhase === "after-boot") {
+          var loaded = await loadModIntoRunningEngine(stagedModPath, stagedModSize);
+          if (runtimeState.faulted) return;
+          if (!loaded) {
+            setStagedMod("", "", 0);
+            setCompileStatus(T("Ошибка загрузки", "Load failed"), true, T("Ошибка загрузки мода", "Mod load failed"));
+          }
+        }
+        runtimeState.engineInited = true;
         if (runtimeState.pendingPostBootAction) {
           var act = runtimeState.pendingPostBootAction;
           runtimeState.pendingPostBootAction = null;
@@ -811,9 +858,10 @@
         appendLog("[Engine] AzForge initialization failed.", "err");
       } else {
         if (ok < 0 && bootPath === stagedModPath) {
-          setStagedMod("");
-          $("#compileStatus").classList.add("err");
-          $("#compileStatus").textContent = T("Ошибка загрузки мода", "Mod load failed");
+          setStagedMod("", "", 0);
+          activeBootPhase = "";
+          activeModUsesStage = false;
+          setCompileStatus(T("Ошибка загрузки", "Load failed"), true, T("Ошибка загрузки мода", "Mod load failed"));
         }
         appendLog("[Launcher] Closed — reopening Start Launcher.", "warn");
         setTimeout(startBootLauncher, 80);
@@ -828,6 +876,8 @@
   window.onAzForgeGameQuit = function () {
     runtimeState.engineInited = false;
     runtimeState.inLauncher = true;
+    activeBootPhase = "";
+    if ($("#statScene")) $("#statScene").textContent = T("Стартовый лаунчер", "Start Launcher");
     appendLog("[Engine] Returned to Start Launcher.", "ok");
     setTimeout(startBootLauncher, 60);
   };
@@ -838,70 +888,6 @@
       $("#statScene").textContent = runtimeState.currentMenuId;
     }
   };
-
-  /* ---------- 6. Live C++ Syntax Highlighter ---------- */
-  var CPP_KW = /^(typedef|struct|enum|union|const|static|inline|extern|void|int|float|double|char|long|short|unsigned|signed|bool|uint8_t|uint16_t|uint32_t|uint64_t|int8_t|int16_t|int32_t|int64_t|uintptr_t|intptr_t|size_t|auto|__cdecl|__stdcall|__declspec|dllexport|return|if|else|for|while|switch|case|break|continue|sizeof|static_cast|reinterpret_cast|const_cast|nullptr|NULL|true|false)$/;
-  var CPP_TYPE = /^(Amod\w*|IDirect3D\w*|HRESULT|DWORD|WORD|BYTE|HANDLE|HWND)$/;
-
-  function escHtml(s) {
-    return String(s == null ? "" : s)
-      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
-  }
-
-  function highlightCpp(code) {
-    var out = "", i = 0, n = code.length, buf = "";
-    function flushPlain() {
-      if (!buf) return;
-      var b = escHtml(buf);
-      var ents = [];
-      b = b.replace(/&(amp|quot|lt|gt|#39);/g, function (m) { ents.push(m); return "\x03"; });
-      b = b.replace(/[A-Za-z_#][A-Za-z0-9_]*/g, function (w) {
-        if (w === "#include" || w === "#define" || w === "#pragma") return '<span class="tok-kw">' + w + "</span>";
-        if (CPP_KW.test(w)) return '<span class="tok-kw">' + w + "</span>";
-        if (CPP_TYPE.test(w)) return '<span class="tok-type">' + w + "</span>";
-        if (/^AMOD_|^AZM_|^ID_|^IDB_|^IDC_|^IDM_/.test(w)) return '<span class="tok-tag">' + w + "</span>";
-        return w;
-      });
-      b = b.replace(/\b(0x[0-9a-fA-F]+[uUlL]*|\d+\.?\d*[fFuUlL]*)\b/g, '<span class="tok-num">$1</span>');
-      b = b.replace(/\x03/g, function () { return ents.shift(); });
-      out += b;
-      buf = "";
-    }
-    while (i < n) {
-      var two = code.substr(i, 2);
-      if (two === "/*") {
-        flushPlain();
-        var j = code.indexOf("*/", i + 2);
-        j = j === -1 ? n : j + 2;
-        out += '<span class="tok-com">' + escHtml(code.slice(i, j)) + "</span>";
-        i = j;
-        continue;
-      }
-      if (two === "//") {
-        flushPlain();
-        var k = code.indexOf("\n", i);
-        k = k === -1 ? n : k;
-        out += '<span class="tok-com">' + escHtml(code.slice(i, k)) + "</span>";
-        i = k;
-        continue;
-      }
-      var c = code[i];
-      if (c === '"' || c === "'") {
-        flushPlain();
-        var m = i + 1;
-        while (m < n && code[m] !== c) { if (code[m] === "\\") m++; m++; }
-        out += '<span class="tok-str">' + escHtml(code.slice(i, Math.min(m + 1, n))) + "</span>";
-        i = m + 1;
-        continue;
-      }
-      buf += c;
-      i++;
-    }
-    flushPlain();
-    if (code.endsWith("\n")) out += " ";
-    return out;
-  }
 
   /* ---------- 6. Real Clang compile (server) -> mod.wasm -> loaded into azangara.wasm ---------- */
   var DEFAULT_PROD_COMPILER_URL = "https://azforge-mod-compiler.onrender.com";
@@ -920,13 +906,288 @@
   var buildBusy = false;
   var linkingMod = false;
   var stagedModPath = "";
+  var stagedModPhase = "";
+  var stagedModSize = 0;
+  var stagedModPrefix = "";
+  var activeBootPhase = "";
+  var activeModUsesStage = false;
+  var buildSeq = 0;
+  var mountedResmodCount = 0;
   var restartAfterConfig = false;
 
-  function setStagedMod(path) {
+  function setStagedMod(path, phase, byteSize, prefix) {
     var old = stagedModPath;
-    stagedModPath = path;
-    if (old && old !== path && window.Module && window.Module.FS) {
+    stagedModPath = path || "";
+    stagedModPhase = path ? (phase || "after-boot") : "";
+    stagedModSize = path ? (byteSize || 0) : 0;
+    stagedModPrefix = path ? (prefix || "") : "";
+    if (old && old !== stagedModPath && window.Module && window.Module.FS) {
       try { window.Module.FS.unlink(old); } catch (e) {}
+    }
+  }
+
+  function modUsesStage(files) {
+    for (var i = 0; i < files.length; i++) {
+      var code = String(files[i].content || "")
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/\/\/[^\n]*/g, "");
+      if (/\bAmod::Stage\b|\bStage::|\bAMOD_STAGE_/.test(code)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /* Match src/Mods/ModHost.cpp: mods declaring "launcher" capability, using Launcher API,
+     or taking Stage::TakeLoad MUST load before Game_Init / Start Launcher. */
+  function modWantsBeforeLauncher(files) {
+    if (window.AzIdeFs && window.AzIdeFs.declaresCapability && window.AzIdeFs.declaresCapability("launcher")) {
+      return true;
+    }
+    for (var i = 0; i < files.length; i++) {
+      var code = String(files[i].content || "")
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/\/\/[^\n]*/g, "");
+      if (/\bAmod::Launcher\b|\bLauncher::|\bAMOD_LAUNCHER_|\bAmod::Stage::TakeLoad\b|\bStage::TakeLoad\b|\bAMOD_STAGE_LOAD\b/.test(code)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /* ---------- 6a. WebGL 2.0 Pre-Check & Viewport Error Overlay (Phase 4) ---------- */
+  var webglState = { ok: true, mode: "", detail: "", loggedOnce: false };
+
+  function updateWebGlOverlayI18n() {
+    var title = $("#webglErrTitle");
+    var desc = $("#webglErrDesc");
+    var retry = $("#btnWebglRetry");
+    var dismiss = $("#btnWebglDismiss");
+    if (title) title.textContent = T("WebGL 2.0 недоступен", "WebGL 2.0 is unavailable");
+    if (desc) desc.textContent = T(
+      "WebGL 2.0 недоступен — включи аппаратное ускорение в браузере или обнови драйвер видеокарты. Редактор кода и компилятор продолжают работать.",
+      "WebGL 2.0 is unavailable — enable hardware acceleration in your browser or update your GPU driver. The code editor and compiler still work."
+    );
+    if (retry) retry.textContent = T("Проверить снова", "Retry");
+    if (dismiss) dismiss.textContent = T("Скрыть", "Dismiss");
+  }
+
+  function showWebGlErrorOverlay(detail, logToConsole) {
+    webglState.ok = false;
+    if (detail) webglState.detail = String(detail);
+    updateWebGlOverlayI18n();
+    var ov = $("#webglErrorOverlay");
+    var detEl = $("#webglErrDetail");
+    if (detEl) {
+      detEl.textContent = webglState.detail || "";
+      detEl.classList.toggle("hidden", !webglState.detail);
+    }
+    if (ov) ov.classList.remove("hidden");
+    if (logToConsole || !webglState.loggedOnce) {
+      webglState.loggedOnce = true;
+      appendLog(
+        "[WebGL2] " + T(
+          "WebGL 2.0 недоступен — включи аппаратное ускорение в браузере.",
+          "WebGL 2.0 is unavailable — enable hardware acceleration in your browser."
+        ) + (webglState.detail ? (" (" + webglState.detail + ")") : ""),
+        "err"
+      );
+    }
+  }
+
+  function hideWebGlErrorOverlay() {
+    var ov = $("#webglErrorOverlay");
+    if (ov) ov.classList.add("hidden");
+  }
+
+  /* Uses a temporary offscreen canvas so #canvas attributes stay untouched for Emscripten. */
+  function probeWebGl2(logResult) {
+    if (SIMULATE_NO_WEBGL) {
+      webglState.ok = false;
+      webglState.mode = "none";
+      webglState.detail = "Simulated via ?nowebgl=1 (getContext('webgl2') returned null)";
+      showWebGlErrorOverlay(webglState.detail, !!logResult);
+      return false;
+    }
+    var attempts = [
+      { label: "default", attrs: { alpha: false, depth: true, stencil: true, antialias: true } },
+      { label: "no-antialias", attrs: { alpha: false, depth: true, stencil: true, antialias: false } },
+      { label: "no-antialias, no-stencil", attrs: { alpha: false, depth: true, stencil: false, antialias: false } }
+    ];
+    for (var i = 0; i < attempts.length; i++) {
+      try {
+        var tmp = document.createElement("canvas");
+        tmp.width = 2;
+        tmp.height = 2;
+        var gl = tmp.getContext("webgl2", attempts[i].attrs);
+        if (gl) {
+          try {
+            var ext = gl.getExtension("WEBGL_lose_context");
+            if (ext) ext.loseContext();
+          } catch (_) {}
+          webglState.ok = true;
+          webglState.mode = attempts[i].label;
+          webglState.detail = "";
+          hideWebGlErrorOverlay();
+          if (i > 0 && logResult) {
+            appendLog("[WebGL2] Fallback mode active (" + attempts[i].label + ").", "warn");
+          }
+          return true;
+        }
+      } catch (e) {
+        webglState.detail = e && e.message ? e.message : String(e);
+      }
+    }
+    if (!webglState.detail) webglState.detail = "canvas.getContext('webgl2') returned null";
+    showWebGlErrorOverlay(webglState.detail, !!logResult);
+    return false;
+  }
+
+  window.AzOnWebGlWarning = function (msg) {
+    appendLog("[WebGL2] " + String(msg || ""), "warn");
+  };
+  window.AzOnWebGlError = function (detail) {
+    showWebGlErrorOverlay(detail || "D3d8_Init WebGL 2.0 failure", true);
+  };
+
+  /* ---------- 6b. Compiler Server Status Pill (#sbCompiler, Phase 4) ---------- */
+  var compilerHealth = { state: "checking", ms: 0, info: null, err: "" };
+  var compilerProbeInFlight = false;
+
+  function isLocalCompilerUrl() {
+    return /^http:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/.test(COMPILER_URL || "");
+  }
+
+  function renderCompilerPill() {
+    var btn = $("#sbCompiler");
+    var lbl = $("#sbCompilerLbl");
+    if (!btn || !lbl) return;
+    btn.classList.remove("is-online", "is-sleeping", "is-offline", "is-checking");
+    var local = isLocalCompilerUrl();
+    var st = compilerHealth.state;
+    var text = "...";
+    var tipHead = "";
+    if (st === "online") {
+      btn.classList.add("is-online");
+      text = local ? "Local 8788" : "Online";
+      var portM = COMPILER_URL.match(/:(\d+)/);
+      if (local && portM) text = "Local " + portM[1];
+      tipHead = T("Компилятор доступен", "Compiler online") + (compilerHealth.ms ? (" (" + compilerHealth.ms + " ms)") : "");
+    } else if (st === "sleeping") {
+      btn.classList.add("is-sleeping");
+      text = T("Спит", "Sleeping");
+      tipHead = T("Компилятор пробуждается / спит (Render Free) — нажми для проверки", "Compiler sleeping / waking (Render Free) — click to wake");
+    } else if (st === "offline") {
+      btn.classList.add("is-offline");
+      text = T("Оффлайн", "Offline");
+      tipHead = T("Компилятор недоступен — нажми для повторной проверки", "Compiler offline — click to retry");
+    } else {
+      btn.classList.add("is-checking");
+      text = "...";
+      tipHead = T("Проверка компилятора...", "Checking compiler status...");
+    }
+    lbl.textContent = text;
+    var extra = [];
+    if (COMPILER_URL) extra.push(COMPILER_URL);
+    if (compilerHealth.info) {
+      var ci = compilerHealth.info;
+      if (ci.protocol) extra.push("protocol v" + ci.protocol);
+      if (ci.sdkHeaders) extra.push("SDK: " + ci.sdkHeaders + " hdrs");
+      if (Array.isArray(ci.compatHeaders) && ci.compatHeaders.length) {
+        extra.push("compat: " + ci.compatHeaders.join(", "));
+      }
+    } else if (compilerHealth.err) {
+      extra.push(compilerHealth.err);
+    }
+    var fullTip = tipHead + (extra.length ? (" — " + extra.join(" · ")) : "");
+    btn.title = fullTip;
+    btn.setAttribute("aria-label", fullTip);
+  }
+
+  async function checkCompilerHealth(manual) {
+    if (!COMPILER_URL) {
+      compilerHealth = { state: "offline", ms: 0, info: null, err: "URL not configured" };
+      renderCompilerPill();
+      return;
+    }
+    if (compilerProbeInFlight) return;
+    compilerProbeInFlight = true;
+    if (manual) {
+      compilerHealth.state = "checking";
+      renderCompilerPill();
+    }
+    var local = isLocalCompilerUrl();
+    var t0 = performance.now();
+    var ctrl = (typeof AbortController === "function") ? new AbortController() : null;
+    var timer = ctrl ? setTimeout(function () { try { ctrl.abort(); } catch (_) {} }, local ? 3500 : 6500) : null;
+    try {
+      var resp = await fetch(COMPILER_URL + "/health", {
+        method: "GET",
+        mode: "cors",
+        credentials: "omit",
+        cache: "no-store",
+        signal: ctrl ? ctrl.signal : undefined
+      });
+      var ms = Math.max(1, Math.round(performance.now() - t0));
+      if (resp.ok) {
+        var info = null;
+        try { info = await resp.json(); } catch (_) {}
+        compilerHealth = { state: "online", ms: ms, info: info, err: "" };
+      } else if (!local && (resp.status === 502 || resp.status === 503 || resp.status === 504)) {
+        compilerHealth = { state: "sleeping", ms: ms, info: null, err: "HTTP " + resp.status };
+      } else {
+        compilerHealth = { state: "offline", ms: ms, info: null, err: "HTTP " + resp.status };
+      }
+    } catch (e) {
+      var isAbort = e && e.name === "AbortError";
+      compilerHealth = {
+        state: (!local && isAbort) ? "sleeping" : "offline",
+        ms: 0,
+        info: null,
+        err: isAbort ? "timeout" : (e && e.message ? e.message : "unreachable")
+      };
+    } finally {
+      if (timer) clearTimeout(timer);
+      compilerProbeInFlight = false;
+      renderCompilerPill();
+    }
+  }
+
+  window.AzRefreshPhase4I18n = function () {
+    updateWebGlOverlayI18n();
+    renderCompilerPill();
+  };
+
+  function setCompileStatus(text, isErr, fullTitle) {
+    var el = $("#compileStatus");
+    if (!el) return;
+    el.classList.toggle("err", !!isErr);
+    el.textContent = text;
+    el.title = fullTitle || text;
+  }
+
+  async function loadModIntoRunningEngine(path, byteSize) {
+    var M = window.Module;
+    linkingMod = true;
+    try {
+      var rc = await M.ccall("AzPlayground_LoadMod", "number", ["string"], [path], { async: true });
+      if (runtimeState.faulted) return false;
+      if (rc === 0) {
+        appendLog("[Forge] Mod loaded (" + byteSize + " bytes of WebAssembly).", "ok");
+        return true;
+      }
+      try { M.FS.unlink(path); } catch (_) {}
+      appendLog("[Forge] AmodInit failed with code " + rc, "err");
+      return false;
+    } catch (e) {
+      try { M.FS.unlink(path); } catch (_) {}
+      if (typeof WebAssembly !== "undefined" && e instanceof WebAssembly.RuntimeError) {
+        stopRuntime("AzPlayground_LoadMod", e);
+        return false;
+      }
+      throw e;
+    } finally {
+      linkingMod = false;
     }
   }
 
@@ -946,7 +1207,7 @@
     return out;
   }
 
-  async function compileRemote(src, onWake) {
+  async function compileRemote(files, onWake) {
     var isLocal = /^http:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/.test(COMPILER_URL);
     var maxAttempts = isLocal ? 2 : 6;
     var retryDelayMs = isLocal ? 1000 : 10000;
@@ -956,7 +1217,7 @@
         var resp = await fetch(COMPILER_URL + "/compile", {
           method: "POST", mode: "cors", credentials: "omit",
           headers: { "Content-Type": "application/json", "X-AzForge-Client": "playground" },
-          body: JSON.stringify({ source: src })
+          body: JSON.stringify({ files: files })
         });
         if (resp.status === 429) {
           return { ok: false, error: T("Слишком много запросов, подожди пару секунд.", "Rate limited, wait a moment.") };
@@ -991,28 +1252,89 @@
     }
     buildBusy = true;
     $("#btnRunMod").disabled = $("#btnResetMod").disabled = true;
-    var src = $("#codeEditor").value;
+    if (ideReadyPromise) {
+      try { await ideReadyPromise; } catch (_) {}
+    }
+    if (window.AzIde && window.AzIde.flushSaves) {
+      await window.AzIde.flushSaves();
+    }
+    var scope = (window.AzIde && window.AzIde.getCompileScope)
+      ? window.AzIde.getCompileScope()
+      : { projectId: "", subRoot: "", prefix: "", files: [{ path: "Mod.cpp", fullPath: "Mod.cpp", content: $("#codeEditor").value }] };
+    var files = scope.files.map(function (f) { return { path: f.path, content: f.content }; });
+    var myBuildSeq = ++buildSeq;
     var statusEl = $("#compileStatus");
-    statusEl.classList.remove("err");
-    statusEl.textContent = T("Компиляция...", "Compiling...");
+    if (!files.length) {
+      if (scope.noProject) {
+        setCompileStatus(T("Нет проекта", "No project"), true);
+        appendLog("[Compiler] " + T("Нет открытого проекта — создай проект (+) или импортируй .zip / .azlink.", "No active project — create a project (+) or import .zip / .azlink."), "warn");
+      } else {
+        setCompileStatus(T("Нет C++ файлов", "No C++ files"), true);
+        appendLog("[Compiler] " + T("В открытом проекте нет .cpp/.c файлов для компиляции.", "Active project contains no compilable C/C++ files."), "err");
+      }
+      buildBusy = false;
+      $("#btnRunMod").disabled = runtimeState.faulted;
+      $("#btnResetMod").disabled = false;
+      return;
+    }
+    if (scope.subRoot) {
+      appendLog("[Compiler] " + T("Сборка подпроекта: ", "Building sub-project: ") + scope.subRoot + "/ (" + files.length + ")", "");
+    }
+    setCompileStatus(T("Компиляция...", "Compiling..."), false);
+    function isStaleBuild() {
+      if (myBuildSeq !== buildSeq) return true;
+      if (scope.projectId && window.AzIdeFs && window.AzIdeFs.getActiveProject) {
+        var curP = window.AzIdeFs.getActiveProject();
+        if (!curP || curP.id !== scope.projectId) return true;
+      }
+      return false;
+    }
+    function mapDiagPaths(list) {
+      if (!scope.prefix || !Array.isArray(list)) return list || [];
+      return list.map(function (d) {
+        var f = d.file || "Mod.cpp";
+        if (f.indexOf("<") === 0 || f.indexOf(scope.prefix) === 0) return d;
+        return Object.assign({}, d, { file: scope.prefix + f });
+      });
+    }
     try {
       var res;
       try {
-        res = await compileRemote(src, function (n, total) {
-          statusEl.textContent = T("Пробуждение сервера (" + n + "/" + total + ")...", "Waking server (" + n + "/" + total + ")...");
+        res = await compileRemote(files, function (n, total) {
+          compilerHealth.state = "sleeping";
+          renderCompilerPill();
+          if (!isStaleBuild()) {
+            setCompileStatus(T("Пробуждение (" + n + "/" + total + ")...", "Waking (" + n + "/" + total + ")..."), false);
+          }
         });
+        compilerHealth.state = "online";
+        if (res && typeof res.ms === "number") compilerHealth.ms = res.ms;
+        compilerHealth.err = "";
+        renderCompilerPill();
       } catch (e) {
-        statusEl.classList.add("err");
-        statusEl.textContent = T("Компилятор недоступен", "Compiler offline");
+        compilerHealth.state = "offline";
+        compilerHealth.err = e && e.message ? e.message : "unreachable";
+        renderCompilerPill();
+        if (isStaleBuild()) return;
+        setCompileStatus(T("Компилятор недоступен", "Compiler offline"), true);
         appendLog("[Compiler] unreachable at " + COMPILER_URL + ": " + e.message, "err");
         return;
       }
-      if (runtimeState.faulted) return;
+      if (runtimeState.faulted || isStaleBuild()) {
+        if (!runtimeState.faulted) {
+          appendLog("[Compiler] " + T("Результат сборки предыдущего проекта отброшен.", "Discarded stale build result for previous project."), "warn");
+        }
+        return;
+      }
       if (!res || !res.ok) {
-        statusEl.classList.add("err");
-        var diags = (res && res.diagnostics) || [];
+        var diags = mapDiagPaths((res && res.diagnostics) || []);
         var errs = diags.filter(function (d) { return d.level !== "warning" && d.level !== "note"; }).length || 1;
-        statusEl.textContent = T("Ошибки: " + errs, "Build: " + errs + (errs === 1 ? " error" : " errors"));
+        setCompileStatus(
+          T("Ошибки: " + errs, "Build: " + errs + (errs === 1 ? " err" : " errs")),
+          true,
+          T("Ошибок сборки: " + errs, "Build failed with " + errs + (errs === 1 ? " error" : " errors"))
+        );
+        if (window.AzIde) window.AzIde.setDiagnostics(diags, { autoSwitchOnError: true });
         if (diags.length) {
           diags.forEach(function (d) {
             appendLog(d.file + ":" + d.line + ":" + d.col + ": " + d.level + ": " + d.message, d.level === "warning" ? "warn" : "err");
@@ -1022,34 +1344,84 @@
         }
         return;
       }
-      (res.warnings || []).forEach(function (d) {
+      var warnings = mapDiagPaths(res.warnings || []);
+      if (window.AzIde) window.AzIde.setDiagnostics(warnings, { autoSwitchOnClean: true });
+      warnings.forEach(function (d) {
         appendLog(d.file + ":" + d.line + ":" + d.col + ": warning: " + d.message, "warn");
       });
-      statusEl.textContent = T("Сборка: 0 ошибок", "Build: 0 errors") + " (" + res.ms + " ms" + (res.cached ? ", cached" : "") + ")";
+      var fullOk = T("Сборка: 0 ошибок", "Build: 0 errors") + " (" + res.ms + " ms" + (res.cached ? ", cached" : "") + ")";
+      setCompileStatus(
+        T("OK (" + res.ms + " ms)", "OK (" + res.ms + " ms)"),
+        false,
+        fullOk
+      );
 
       var M = window.Module;
+      if (window.AzIdeFs && M.FS) {
+        mountedResmodCount = window.AzIdeFs.mountResmodToMemfs(M.FS, scope.prefix);
+        if (mountedResmodCount > 0) {
+          appendLog("[Forge] Mounted " + mountedResmodCount + " resmod/ override(s) into /mod_files/.", "ok");
+        }
+      }
       var path = "/mod_" + (++modSeq) + ".wasm";
+      var phase = modWantsBeforeLauncher(files) ? "before-launcher" : "after-boot";
+      var usesStage = modUsesStage(files);
+      var prevBootPhase = activeBootPhase;
+      var prevUsedStage = activeModUsesStage;
       M.FS.writeFile(path, b64ToBytes(res.wasm));
       if (runtimeState.activeDialog) {
-        setStagedMod(path);
-        appendLog("[Forge] Mod compiled (" + res.size + " bytes). Restarting launcher with mod...", "ok");
-        restartLauncher();
-      } else if (runtimeState.engineInited && canCallWasmSync()) {
-        linkingMod = true;
-        var rc = await M.ccall("AzPlayground_LoadMod", "number", ["string"], [path], { async: true });
-        linkingMod = false;
-        if (runtimeState.faulted) return;
-        if (rc === 0) {
-          setStagedMod(path);
-          appendLog("[Forge] Mod loaded (" + res.size + " bytes of WebAssembly).", "ok");
+        var prevPhase = stagedModPhase;
+        setStagedMod(path, phase, res.size, scope.prefix);
+        activeModUsesStage = usesStage;
+        if (phase === "before-launcher") {
+          appendLog("[Forge] Mod compiled (" + res.size + " bytes). Restarting launcher with mod...", "ok");
+          restartLauncher();
+        } else if (prevPhase === "before-launcher") {
+          appendLog("[Forge] Mod compiled (" + res.size + " bytes). Clearing launcher mod; click PLAY to run mod.", "ok");
+          setCompileStatus(
+            T("OK · жми PLAY", "OK · click PLAY"),
+            false,
+            T("Сборка: 0 ошибок (" + res.ms + " ms) — нажми PLAY для запуска мода", "Build: 0 errors (" + res.ms + " ms) — click PLAY to run mod")
+          );
+          restartLauncher();
         } else {
-          try { M.FS.unlink(path); } catch (_) {}
-          setStagedMod("");
-          statusEl.classList.add("err");
-          appendLog("[Forge] AmodInit failed with code " + rc, "err");
+          appendLog("[Forge] Mod compiled (" + res.size + " bytes). Click PLAY to run mod (loads after Game_Init).", "ok");
+          setCompileStatus(
+            T("OK · жми PLAY", "OK · click PLAY"),
+            false,
+            T("Сборка: 0 ошибок (" + res.ms + " ms) — нажми PLAY для запуска мода", "Build: 0 errors (" + res.ms + " ms) — click PLAY to run mod")
+          );
+        }
+      } else if (runtimeState.engineInited && canCallWasmSync()) {
+        if (phase === "before-launcher" || prevBootPhase === "before-launcher" || prevUsedStage) {
+          setStagedMod(path, phase, res.size, scope.prefix);
+          activeModUsesStage = usesStage;
+          if (phase === "before-launcher") {
+            appendLog("[Forge] Stage/Launcher mod compiled (" + res.size + " bytes). Restarting engine to run before Game_Init...", "ok");
+          } else {
+            appendLog("[Forge] Mod compiled (" + res.size + " bytes). Exiting Stage mod to rebuild clean game state — click PLAY to run mod.", "ok");
+            setCompileStatus(
+              T("OK · жми PLAY", "OK · click PLAY"),
+              false,
+              T("Сборка: 0 ошибок (" + res.ms + " ms) — нажми PLAY для запуска мода", "Build: 0 errors (" + res.ms + " ms) — click PLAY to run mod")
+            );
+          }
+          ccallInt("AzPlayground_RequestReturnToLauncher", [], []);
+        } else {
+          var loaded = await loadModIntoRunningEngine(path, res.size);
+          if (runtimeState.faulted) return;
+          if (loaded) {
+            setStagedMod(path, phase, res.size, scope.prefix);
+            activeModUsesStage = usesStage;
+          } else {
+            setStagedMod("", "", 0, "");
+            activeModUsesStage = false;
+            statusEl.classList.add("err");
+          }
         }
       } else {
-        setStagedMod(path);
+        setStagedMod(path, phase, res.size, scope.prefix);
+        activeModUsesStage = usesStage;
       }
     } catch (e) {
       if (linkingMod) {
@@ -1224,7 +1596,10 @@
   var heldVks = {};
   function isTypingInPlaygroundUi() {
     var ae = document.activeElement;
-    return ae === $("#codeEditor") || ae === $("#consoleInput");
+    if (!ae) return false;
+    if (ae === $("#consoleInput")) return true;
+    if (window.AzIde && window.AzIde.hasFocus()) return true;
+    return /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) || !!ae.isContentEditable;
   }
 
   window.addEventListener("keydown", function (e) {
@@ -1275,56 +1650,59 @@
       $("#statFps").textContent = String(Math.round(frames / fpsAcc));
       frames = 0; fpsAcc = 0;
     }
-    if (runtimeState.engineInited && !runtimeState.inLauncher && !runtimeState.bootInFlight) {
+    if (runtimeState.engineInited && !runtimeState.inLauncher && !runtimeState.bootInFlight && !linkingMod) {
       ccallInt("AzPlayground_TickDt", ["number"], [dt]);
     }
     requestAnimationFrame(frameLoop);
   }
 
-  /* ---------- 9. Editor Controls & Syntax Highlight Sync ---------- */
-  var editor = $("#codeEditor"), gutter = $("#lineGutter"), hlLayer = $("#codeHighlight");
-  function updateEditorView() {
-    var val = editor.value;
-    var count = (val.match(/\n/g) || []).length + 1, lines = [];
-    for (var i = 1; i <= count; i++) lines.push(i);
-    gutter.textContent = lines.join("\n");
-    if (hlLayer) {
-      hlLayer.innerHTML = highlightCpp(val);
-      hlLayer.scrollTop = editor.scrollTop;
-      hlLayer.scrollLeft = editor.scrollLeft;
-    }
+  /* ---------- 9. IDE Workbench Controls (Monaco + Welcome + Fallback) ---------- */
+  var btnWgRetry = $("#btnWebglRetry");
+  if (btnWgRetry) {
+    btnWgRetry.addEventListener("click", function () {
+      if (probeWebGl2(true)) {
+        appendLog("[WebGL2] " + T("WebGL 2.0 доступен (" + webglState.mode + ").", "WebGL 2.0 available (" + webglState.mode + ")."), "ok");
+      }
+    });
   }
-  editor.value = DEFAULT_MOD_CPP;
-  try {
-    var recovered = sessionStorage.getItem("azforge-recover-mod");
-    if (recovered !== null) editor.value = recovered;
-    sessionStorage.removeItem("azforge-recover-mod");
-  } catch (e) {}
-  updateEditorView();
-  editor.addEventListener("input", updateEditorView);
-  editor.addEventListener("scroll", function () {
-    gutter.scrollTop = editor.scrollTop;
-    if (hlLayer) {
-      hlLayer.scrollTop = editor.scrollTop;
-      hlLayer.scrollLeft = editor.scrollLeft;
-    }
-  });
-  editor.addEventListener("keydown", function (e) {
-    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); buildAndRunMod(); }
-    else if (e.key === "Tab") {
+  var btnWgDismiss = $("#btnWebglDismiss");
+  if (btnWgDismiss) btnWgDismiss.addEventListener("click", hideWebGlErrorOverlay);
+  if (canvas) {
+    canvas.addEventListener("webglcontextlost", function (e) {
       e.preventDefault();
-      var s = editor.selectionStart, end = editor.selectionEnd;
-      editor.value = editor.value.substring(0, s) + "    " + editor.value.substring(end);
-      editor.selectionStart = editor.selectionEnd = s + 4;
-      updateEditorView();
-    }
-  });
+      showWebGlErrorOverlay("webglcontextlost", true);
+    });
+  }
+  probeWebGl2(true);
+
+  var sbCompBtn = $("#sbCompiler");
+  if (sbCompBtn) sbCompBtn.addEventListener("click", function () { checkCompilerHealth(true); });
+  renderCompilerPill();
+  checkCompilerHealth(false);
+  setInterval(function () {
+    if (!document.hidden && !buildBusy) checkCompilerHealth(false);
+  }, 90000);
+
+  var ideReadyPromise = window.AzIde
+    ? Promise.resolve(window.AzIde.init({
+      defaultSource: DEFAULT_MOD_CPP,
+      autoOpenCpp: AUTO_RUN_MOD,
+      autoTemplate: AUTO_RUN_MOD ? "showcase" : "",
+      onBuild: buildAndRunMod,
+      onProjectSwitch: function () {
+        ++buildSeq;
+        if (!runtimeState.faulted) {
+          setCompileStatus(T("Готов", "Ready"), false);
+        }
+      }
+    }))
+    : Promise.resolve();
 
   $("#btnRunMod").addEventListener("click", buildAndRunMod);
   $("#btnResetMod").addEventListener("click", function () {
     if (runtimeState.faulted) {
       try {
-        sessionStorage.setItem("azforge-recover-mod", editor.value);
+        sessionStorage.setItem("azforge-recover-mod", window.AzIde ? window.AzIde.getSource() : $("#codeEditor").value);
       } catch (e) {
         appendLog(T("Скопируй Mod.cpp и обнови страницу: браузер не смог сохранить текст.", "Copy Mod.cpp and reload the page: the browser could not save the editor text."), "warn");
         return;
@@ -1332,15 +1710,35 @@
       window.location.reload();
       return;
     }
-    if (!stagedModPath) return;
-    setStagedMod("");
-    if (runtimeState.activeDialog) restartLauncher();
-    else if (canCallWasmSync()) ccallVoid("AzPlayground_UnloadMod", [], []);
-    appendLog("[Forge] Mod state and overrides reset.", "warn");
-  });
-  $("#btnCopyCode").addEventListener("click", function () {
-    if (navigator.clipboard) navigator.clipboard.writeText(editor.value);
-    appendLog("[Editor] Copied Mod.cpp to clipboard.", "ok");
+    if (!stagedModPath && mountedResmodCount === 0 && !activeBootPhase && !activeModUsesStage) return;
+    var prevPhase = stagedModPhase;
+    var needReboot = (activeBootPhase === "before-launcher" || prevPhase === "before-launcher" || activeModUsesStage);
+    setStagedMod("", "", 0, "");
+    activeModUsesStage = false;
+    if (window.AzIdeFs && window.Module && window.Module.FS) {
+      window.AzIdeFs.clearResmodFromMemfs(window.Module.FS);
+    }
+    mountedResmodCount = 0;
+    if (runtimeState.activeDialog) {
+      if (needReboot) restartLauncher();
+      appendLog("[Forge] Mod state and overrides reset.", "warn");
+    } else if (runtimeState.engineInited && canCallWasmSync()) {
+      if (needReboot) {
+        appendLog("[Forge] Stage/Launcher mod cleared. Returning to clean Start Launcher...", "warn");
+        ccallInt("AzPlayground_RequestReturnToLauncher", [], []);
+      } else {
+        ccallVoid("AzPlayground_UnloadMod", [], []);
+        appendLog("[Forge] Mod state and overrides reset.", "warn");
+      }
+    } else if (runtimeState.bootInFlight && needReboot) {
+      runtimeState.pendingPostBootAction = function () {
+        if (canCallWasmSync()) ccallInt("AzPlayground_RequestReturnToLauncher", [], []);
+      };
+      appendLog("[Forge] Mod reset queued until current boot completes.", "warn");
+    } else {
+      appendLog("[Forge] Mod state and overrides reset.", "warn");
+    }
+    setCompileStatus(T("Готов", "Ready"), false);
   });
 
   $("#consoleForm").addEventListener("submit", function (e) {
