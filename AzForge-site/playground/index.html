@@ -12,7 +12,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="../css/base.css?v=2">
-<link rel="stylesheet" href="playground.css?v=13">
+<link rel="stylesheet" href="playground.css?v=15">
 </head>
 <body class="playground" data-theme="dark" data-spotlight="on">
 
@@ -45,6 +45,9 @@
   <symbol id="i-folder-open" viewBox="0 0 24 24"><path d="M2 6a2 2 0 0 1 2-2h5l2 2h9a2 2 0 0 1 2 2v2H2V6z"/><path d="M2 10h20l-2 9a2 2 0 0 1-2 1.5H6A2 2 0 0 1 4 19l-2-9z"/></symbol>
   <symbol id="i-save" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 12 12 17 22 12"/><polyline points="2 17 12 22 22 17"/></symbol>
+  <symbol id="i-activity" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></symbol>
+  <symbol id="i-collapse" viewBox="0 0 24 24"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></symbol>
 </svg>
 
 <div class="az-bg" aria-hidden="true">
@@ -117,6 +120,9 @@
           <button type="button" class="ide-act-btn" id="actExplorer" title="File Explorer" aria-label="File Explorer">
             <svg><use href="#i-files"/></svg>
           </button>
+          <button type="button" class="ide-act-btn" id="actGameFs" title="Game Resources (MEMFS) &amp; I/O" aria-label="Game Resources">
+            <svg><use href="#i-layers"/></svg>
+          </button>
           <button type="button" class="ide-act-btn" id="actConstructor" title="Constructor (Coming soon)" aria-label="Constructor">
             <svg><use href="#i-blocks"/></svg>
           </button>
@@ -133,8 +139,9 @@
           </a>
         </aside>
 
-        <!-- Collapsible Multi-File Explorer Sidebar (IndexedDB + resmod/) -->
-        <aside class="ide-sidebar" id="ideSidebar" aria-label="Project files">
+        <!-- Collapsible Multi-File Explorer & Live Game Resources Sidebar -->
+        <aside class="ide-sidebar" id="ideSidebar" aria-label="Project and game files">
+          <div class="ide-sb-pane" id="ideExplorerPane">
           <div class="ide-proj-bar">
             <select id="ideProjectSelect" class="ide-proj-select" aria-label="Active project"></select>
             <button type="button" class="ide-mini-btn" id="btnNewProject" title="New Project">+</button>
@@ -166,9 +173,26 @@
           <input type="file" id="ideAzlinkUpload" accept=".azlink" hidden>
           <div class="ide-tree" id="ideTree"></div>
           <div class="ide-io-bar" id="ideIoBar" aria-label="Export, import and share">
-            <button type="button" class="ide-io-btn" id="btnExportZip" title="Export project as .zip">
-              <svg><use href="#i-download"/></svg><span>ZIP</span>
-            </button>
+            <div class="ide-io-wrap" id="ideExportWrap">
+              <button type="button" class="ide-io-btn" id="btnExportZip" aria-haspopup="menu" aria-expanded="false" title="Export .zip or generate Visual Studio .slnx">
+                <svg><use href="#i-download"/></svg><span>ZIP</span><span class="ide-io-caret" aria-hidden="true">▾</span>
+              </button>
+              <div class="ide-io-menu hidden" id="ideExportMenu" role="menu">
+                <button type="button" class="ide-io-menu-item" id="btnExportOptVsZip" role="menuitem">
+                  <span class="ide-io-ext is-vs">.zip</span>
+                  <span id="lblExportOptVsZip">With VS (.slnx)</span>
+                </button>
+                <button type="button" class="ide-io-menu-item" id="btnExportOptRawZip" role="menuitem">
+                  <span class="ide-io-ext is-zip">.zip</span>
+                  <span id="lblExportOptRawZip">Source only</span>
+                </button>
+                <div class="ide-io-menu-sep" role="separator"></div>
+                <button type="button" class="ide-io-menu-item" id="btnExportOptAddSlnx" role="menuitem">
+                  <span class="ide-io-ext is-vs">.slnx</span>
+                  <span id="lblExportOptAddSlnx">Add to project</span>
+                </button>
+              </div>
+            </div>
             <div class="ide-io-wrap" id="ideImportWrap">
               <button type="button" class="ide-io-btn" id="btnImportMenu" aria-haspopup="menu" aria-expanded="false" title="Import .zip or .azlink">
                 <svg><use href="#i-upload"/></svg><span id="lblImportMenu">Import</span><span class="ide-io-caret" aria-hidden="true">▾</span>
@@ -195,6 +219,32 @@
             </button>
           </div>
           <div class="ide-sidebar-foot" id="lblExplorerFoot">C++: 1 · resmod: 0 · IndexedDB</div>
+          </div>
+
+          <!-- Live Game Resources (MEMFS) Inspector + I/O Activity Badges -->
+          <div class="ide-sb-pane hidden" id="ideGameFsPane" aria-label="Game resources">
+            <div class="ide-sidebar-head gfs-head">
+              <span class="gfs-head-title"><span id="lblGfsHead">GAME FILES</span> <span class="gfs-head-cnt" id="gfsFileCount">0</span></span>
+              <div class="ide-sb-acts">
+                <button type="button" class="ide-mini-btn" id="btnGfsRefresh" title="Refresh MEMFS tree">↻</button>
+                <button type="button" class="ide-mini-btn" id="btnGfsNewFile" title="New file in MEMFS"><svg><use href="#i-file-plus"/></svg></button>
+                <button type="button" class="ide-mini-btn" id="btnGfsUpload" title="Upload file to MEMFS"><svg><use href="#i-upload"/></svg></button>
+                <button type="button" class="ide-mini-btn" id="btnGfsCollapse" title="Collapse all folders"><svg><use href="#i-collapse"/></svg></button>
+              </div>
+            </div>
+            <div class="gfs-controls">
+              <input type="search" id="gfsSearch" class="ide-inline-inp gfs-search" placeholder="Filter files (levels, cfg, sav...)" autocomplete="off" spellcheck="false">
+              <div class="gfs-filters" id="gfsFilters" role="group" aria-label="Filter game files">
+                <button type="button" class="gfs-flt-btn active" id="gfsFltAll">All</button>
+                <button type="button" class="gfs-flt-btn" id="gfsFltActive">Active</button>
+                <button type="button" class="gfs-flt-btn" id="gfsFltEdited">Edited</button>
+                <button type="button" class="gfs-flt-btn" id="gfsFltMod">MOD</button>
+              </div>
+            </div>
+            <input type="file" id="gfsFileUpload" multiple hidden>
+            <div class="ide-tree gfs-tree" id="gfsTree"></div>
+            <div class="ide-sidebar-foot" id="lblGfsFoot">MEMFS: 0 · I/O: 0</div>
+          </div>
         </aside>
 
         <!-- Main Editor Column (Tabs + Welcome / Monaco + Status Bar) -->
@@ -256,6 +306,19 @@
 
             <!-- Code Editor Area (Monaco + offline textarea fallback) -->
             <div class="ide-code-stage hidden" id="ideCodeStage">
+              <div class="gfs-editor-bar hidden" id="ideGameFsBar">
+                <span class="gfs-pill is-memfs">MEMFS</span>
+                <span class="gfs-pill is-edit hidden" id="gfsBarEdited">EDITED</span>
+                <span class="gfs-pill is-mod hidden" id="gfsBarMod">MOD</span>
+                <span class="gfs-bar-path" id="gfsBarPath"></span>
+                <span class="gfs-bar-enc" id="gfsBarEnc"></span>
+                <div class="gfs-bar-acts">
+                  <button type="button" class="gfs-bar-btn" id="btnGfsBarReload" title="Reload from MEMFS">↻</button>
+                  <button type="button" class="gfs-bar-btn is-accent" id="btnGfsBarResmod" title="Copy to active project resmod/">→ resmod/</button>
+                  <button type="button" class="gfs-bar-btn" id="btnGfsBarRevert" title="Revert to original">↩ Revert</button>
+                  <button type="button" class="gfs-bar-btn" id="btnGfsBarDownload" title="Download file">↓</button>
+                </div>
+              </div>
               <div class="ide-monaco-host" id="monacoHost"></div>
               <textarea id="codeEditor" class="ide-fallback-area" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Source code editor"></textarea>
             </div>
@@ -372,6 +435,11 @@
               <span id="lblLogProblems">Problems</span>
               <span class="pg-log-count pg-prob-count" id="problemsCount">0</span>
             </button>
+            <button type="button" class="pg-log-tab" id="tabLogIo" role="tab">
+              <svg><use href="#i-activity"/></svg>
+              <span id="lblLogIo">I/O</span>
+              <span class="pg-log-count gfs-io-count" id="ioCount">0</span>
+            </button>
           </div>
           <div class="pg-log-actions">
             <label class="pg-stats-toggle pg-log-stats" for="toggleStats" title="Show/hide viewport telemetry bar">
@@ -383,6 +451,22 @@
         </div>
         <div class="pg-log-body" id="logOutput" role="log" aria-live="polite"></div>
         <div class="pg-problems-body hidden" id="problemsOutput" role="region" aria-label="Compiler diagnostics"></div>
+        <div class="gfs-io-body hidden" id="ioOutput" role="region" aria-label="Live file I/O monitor">
+          <div class="gfs-io-toolbar">
+            <div class="gfs-io-chips">
+              <button type="button" class="gfs-io-chip active" data-io-kind="ALL">ALL</button>
+              <button type="button" class="gfs-io-chip is-read" data-io-kind="READ">READ</button>
+              <button type="button" class="gfs-io-chip is-write" data-io-kind="WRITE">WRITE</button>
+              <button type="button" class="gfs-io-chip is-create" data-io-kind="CREATE">CREATE</button>
+              <button type="button" class="gfs-io-chip is-del" data-io-kind="DEL">DEL</button>
+              <button type="button" class="gfs-io-chip is-mod" data-io-kind="MOD">MOD</button>
+              <button type="button" class="gfs-io-chip is-miss" data-io-kind="MISS">MISS</button>
+            </div>
+            <input type="search" id="ioFilterInput" class="gfs-io-search" placeholder="Filter path..." autocomplete="off" spellcheck="false">
+            <button type="button" class="pg-chip-btn gfs-io-pause" id="btnIoPause">Pause</button>
+          </div>
+          <div class="gfs-io-list" id="ioLogList"></div>
+        </div>
         <form class="pg-cmd-bar" id="consoleForm" autocomplete="off">
           <span class="pg-cmd-prompt">&gt;</span>
           <input type="text" id="consoleInput" class="pg-cmd-input" placeholder="Execute console command">
@@ -398,10 +482,11 @@
 <script src="../js/i18n.js"></script>
 <script src="sdk-cpp-index.js?v=1"></script>
 <script src="ide-fs.js?v=5"></script>
-<script src="ide-share.js?v=3"></script>
-<script src="ide-intellisense.js?v=4"></script>
-<script src="ide-editor.js?v=8"></script>
-<script src="playground.js?v=17"></script>
+<script src="ide-share.js?v=5"></script>
+<script src="ide-gamefs.js?v=1"></script>
+<script src="ide-intellisense.js?v=5"></script>
+<script src="ide-editor.js?v=10"></script>
+<script src="playground.js?v=18"></script>
 <script src="azangara.js?v=10"></script>
 </body>
 </html>

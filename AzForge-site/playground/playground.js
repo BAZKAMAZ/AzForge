@@ -457,6 +457,10 @@
   }
 
   $("#btnClearLog").addEventListener("click", function () {
+    if (window.AzIde && window.AzIde.getBottomTab && window.AzIde.getBottomTab() === "io") {
+      if (window.AzGameFs) window.AzGameFs.clearIoLog();
+      return;
+    }
     $("#logOutput").innerHTML = "";
     logLines = 0;
     $("#logCount").textContent = "0";
@@ -814,14 +818,17 @@
     var hasStaged = !!stagedModPath;
     var bootPath = (stagedModPath && stagedModPhase === "before-launcher") ? stagedModPath : "";
     activeBootPhase = bootPath ? "before-launcher" : "";
-    if (!bootPath && stagedModPhase !== "after-boot") {
-      activeModUsesStage = false;
-    }
+    activeBootTookStageLoad = !!(bootPath && stagedModTakesStageLoad);
     if (hasStaged && window.AzIdeFs && window.Module && window.Module.FS) {
-      mountedResmodCount = window.AzIdeFs.mountResmodToMemfs(window.Module.FS, stagedModPrefix);
+      var mountFn = function () { return window.AzIdeFs.mountResmodToMemfs(window.Module.FS, stagedModPrefix); };
+      mountedResmodCount = window.AzGameFs ? window.AzGameFs.runMuted(mountFn) : mountFn();
+      if (window.AzGameFs) window.AzGameFs.refreshTree();
     } else if (!hasStaged && window.AzIdeFs && window.Module && window.Module.FS) {
-      window.AzIdeFs.clearResmodFromMemfs(window.Module.FS);
+      var clrFn = function () { window.AzIdeFs.clearResmodFromMemfs(window.Module.FS); };
+      if (window.AzGameFs) window.AzGameFs.runMuted(clrFn);
+      else clrFn();
       mountedResmodCount = 0;
+      if (window.AzGameFs) window.AzGameFs.refreshTree();
     }
     window.Module.ccall("AzPlayground_Boot", "number", ["string"], [bootPath], { async: true }).then(async function (ok) {
       runtimeState.bootInFlight = false;
@@ -860,7 +867,7 @@
         if (ok < 0 && bootPath === stagedModPath) {
           setStagedMod("", "", 0);
           activeBootPhase = "";
-          activeModUsesStage = false;
+          activeBootTookStageLoad = false;
           setCompileStatus(T("Ошибка загрузки", "Load failed"), true, T("Ошибка загрузки мода", "Mod load failed"));
         }
         appendLog("[Launcher] Closed — reopening Start Launcher.", "warn");
@@ -877,6 +884,7 @@
     runtimeState.engineInited = false;
     runtimeState.inLauncher = true;
     activeBootPhase = "";
+    activeBootTookStageLoad = false;
     if ($("#statScene")) $("#statScene").textContent = T("Стартовый лаунчер", "Start Launcher");
     appendLog("[Engine] Returned to Start Launcher.", "ok");
     setTimeout(startBootLauncher, 60);
@@ -909,29 +917,36 @@
   var stagedModPhase = "";
   var stagedModSize = 0;
   var stagedModPrefix = "";
+  var stagedModTakesStageLoad = false;
   var activeBootPhase = "";
-  var activeModUsesStage = false;
+  var activeBootTookStageLoad = false;
   var buildSeq = 0;
   var mountedResmodCount = 0;
   var restartAfterConfig = false;
 
-  function setStagedMod(path, phase, byteSize, prefix) {
+  function setStagedMod(path, phase, byteSize, prefix, takesStageLoad) {
     var old = stagedModPath;
     stagedModPath = path || "";
     stagedModPhase = path ? (phase || "after-boot") : "";
     stagedModSize = path ? (byteSize || 0) : 0;
     stagedModPrefix = path ? (prefix || "") : "";
+    stagedModTakesStageLoad = !!(path && takesStageLoad);
     if (old && old !== stagedModPath && window.Module && window.Module.FS) {
-      try { window.Module.FS.unlink(old); } catch (e) {}
+      var unlinkFn = function () { try { window.Module.FS.unlink(old); } catch (e) {} };
+      if (window.AzGameFs) window.AzGameFs.runMuted(unlinkFn);
+      else unlinkFn();
     }
   }
 
-  function modUsesStage(files) {
+  /* Only Stage::TakeLoad replaces Game_Init() and truly requires an engine reboot.
+     Launcher-only mods (like Showcase) and Stage::TakeRender/TakeUpdate mods can
+     hot-reload in place when the game is already running! */
+  function modTakesStageLoad(files) {
     for (var i = 0; i < files.length; i++) {
       var code = String(files[i].content || "")
         .replace(/\/\*[\s\S]*?\*\//g, "")
         .replace(/\/\/[^\n]*/g, "");
-      if (/\bAmod::Stage\b|\bStage::|\bAMOD_STAGE_/.test(code)) {
+      if (/\bAmod::Stage::TakeLoad\b|\bStage::TakeLoad\b|\bAMOD_STAGE_LOAD\b/.test(code)) {
         return true;
       }
     }
@@ -955,7 +970,7 @@
     return false;
   }
 
-  /* ---------- 6a. WebGL 2.0 Pre-Check & Viewport Error Overlay (Phase 4) ---------- */
+  /* ---------- 6a. WebGL 2.0 Pre-Check & Viewport Error Overlay ---------- */
   var webglState = { ok: true, mode: "", detail: "", loggedOnce: false };
 
   function updateWebGlOverlayI18n() {
@@ -1050,7 +1065,7 @@
     showWebGlErrorOverlay(detail || "D3d8_Init WebGL 2.0 failure", true);
   };
 
-  /* ---------- 6b. Compiler Server Status Pill (#sbCompiler, Phase 4) ---------- */
+  /* ---------- 6b. Compiler Server Status Pill (#sbCompiler) ---------- */
   var compilerHealth = { state: "checking", ms: 0, info: null, err: "" };
   var compilerProbeInFlight = false;
 
@@ -1153,7 +1168,7 @@
     }
   }
 
-  window.AzRefreshPhase4I18n = function () {
+  window.AzRefreshStatusI18n = function () {
     updateWebGlOverlayI18n();
     renderCompilerPill();
   };
@@ -1358,21 +1373,23 @@
 
       var M = window.Module;
       if (window.AzIdeFs && M.FS) {
-        mountedResmodCount = window.AzIdeFs.mountResmodToMemfs(M.FS, scope.prefix);
+        var doMount = function () { return window.AzIdeFs.mountResmodToMemfs(M.FS, scope.prefix); };
+        mountedResmodCount = window.AzGameFs ? window.AzGameFs.runMuted(doMount) : doMount();
+        if (window.AzGameFs) window.AzGameFs.refreshTree();
         if (mountedResmodCount > 0) {
           appendLog("[Forge] Mounted " + mountedResmodCount + " resmod/ override(s) into /mod_files/.", "ok");
         }
       }
       var path = "/mod_" + (++modSeq) + ".wasm";
       var phase = modWantsBeforeLauncher(files) ? "before-launcher" : "after-boot";
-      var usesStage = modUsesStage(files);
-      var prevBootPhase = activeBootPhase;
-      var prevUsedStage = activeModUsesStage;
-      M.FS.writeFile(path, b64ToBytes(res.wasm));
+      var takesStageLoad = modTakesStageLoad(files);
+      var prevTookStageLoad = activeBootTookStageLoad;
+      var writeWasm = function () { M.FS.writeFile(path, b64ToBytes(res.wasm)); };
+      if (window.AzGameFs) window.AzGameFs.runMuted(writeWasm);
+      else writeWasm();
       if (runtimeState.activeDialog) {
         var prevPhase = stagedModPhase;
-        setStagedMod(path, phase, res.size, scope.prefix);
-        activeModUsesStage = usesStage;
+        setStagedMod(path, phase, res.size, scope.prefix, takesStageLoad);
         if (phase === "before-launcher") {
           appendLog("[Forge] Mod compiled (" + res.size + " bytes). Restarting launcher with mod...", "ok");
           restartLauncher();
@@ -1393,13 +1410,12 @@
           );
         }
       } else if (runtimeState.engineInited && canCallWasmSync()) {
-        if (phase === "before-launcher" || prevBootPhase === "before-launcher" || prevUsedStage) {
-          setStagedMod(path, phase, res.size, scope.prefix);
-          activeModUsesStage = usesStage;
-          if (phase === "before-launcher") {
-            appendLog("[Forge] Stage/Launcher mod compiled (" + res.size + " bytes). Restarting engine to run before Game_Init...", "ok");
+        if (takesStageLoad || prevTookStageLoad) {
+          setStagedMod(path, phase, res.size, scope.prefix, takesStageLoad);
+          if (takesStageLoad) {
+            appendLog("[Forge] Stage::TakeLoad mod compiled (" + res.size + " bytes). Restarting engine to run before Game_Init...", "ok");
           } else {
-            appendLog("[Forge] Mod compiled (" + res.size + " bytes). Exiting Stage mod to rebuild clean game state — click PLAY to run mod.", "ok");
+            appendLog("[Forge] Mod compiled (" + res.size + " bytes). Exiting Stage::TakeLoad mod to rebuild clean game state — click PLAY to run mod.", "ok");
             setCompileStatus(
               T("OK · жми PLAY", "OK · click PLAY"),
               false,
@@ -1411,17 +1427,17 @@
           var loaded = await loadModIntoRunningEngine(path, res.size);
           if (runtimeState.faulted) return;
           if (loaded) {
-            setStagedMod(path, phase, res.size, scope.prefix);
-            activeModUsesStage = usesStage;
+            setStagedMod(path, phase, res.size, scope.prefix, false);
+            if (phase === "before-launcher") {
+              appendLog("[Forge] " + T("Перезагружен на лету без рестарта игры (хуки лаунчера применятся при следующем открытии лаунчера).", "Hot-reloaded in place (launcher hooks apply next time Start Launcher opens)."), "ok");
+            }
           } else {
-            setStagedMod("", "", 0, "");
-            activeModUsesStage = false;
+            setStagedMod("", "", 0, "", false);
             statusEl.classList.add("err");
           }
         }
       } else {
-        setStagedMod(path, phase, res.size, scope.prefix);
-        activeModUsesStage = usesStage;
+        setStagedMod(path, phase, res.size, scope.prefix, takesStageLoad);
       }
     } catch (e) {
       if (linkingMod) {
@@ -1443,24 +1459,27 @@
 
   /* ---------- 7. Unpack split Core + Audio PAKs into Emscripten Module.FS ---------- */
   function mountAzpkBuffer(rawBuf, FS) {
-    var u8 = new Uint8Array(rawBuf);
-    var dv = new DataView(rawBuf);
-    var magic = String.fromCharCode(u8[0], u8[1], u8[2], u8[3]);
-    if (magic !== "AZPK") throw new Error("Invalid PAK magic");
-    var count = dv.getUint32(4, true), off = 8, dec = new TextDecoder("utf-8");
+    var run = function () {
+      var u8 = new Uint8Array(rawBuf);
+      var dv = new DataView(rawBuf);
+      var magic = String.fromCharCode(u8[0], u8[1], u8[2], u8[3]);
+      if (magic !== "AZPK") throw new Error("Invalid PAK magic");
+      var count = dv.getUint32(4, true), off = 8, dec = new TextDecoder("utf-8");
 
-    for (var i = 0; i < count; i++) {
-      var plen = dv.getUint16(off, true); off += 2;
-      var path = dec.decode(u8.subarray(off, off + plen)); off += plen;
-      var dlen = dv.getUint32(off, true); off += 4;
-      var fileBytes = u8.subarray(off, off + dlen); off += dlen;
-      var slash = path.lastIndexOf("/");
-      if (slash > 0) {
-        try { FS.mkdirTree("/" + path.slice(0, slash)); } catch (e) {}
+      for (var i = 0; i < count; i++) {
+        var plen = dv.getUint16(off, true); off += 2;
+        var path = dec.decode(u8.subarray(off, off + plen)); off += plen;
+        var dlen = dv.getUint32(off, true); off += 4;
+        var fileBytes = u8.subarray(off, off + dlen); off += dlen;
+        var slash = path.lastIndexOf("/");
+        if (slash > 0) {
+          try { FS.mkdirTree("/" + path.slice(0, slash)); } catch (e) {}
+        }
+        FS.writeFile("/" + path, fileBytes);
       }
-      FS.writeFile("/" + path, fileBytes);
-    }
-    return count;
+      return count;
+    };
+    return window.AzGameFs ? window.AzGameFs.runMuted(run) : run();
   }
 
   async function mountAudioInBackground() {
@@ -1471,6 +1490,7 @@
       runtimeState.audioMounted = true;
       var totalFiles = runtimeState.coreFileCount + audioCount;
       if ($("#statFsFiles")) $("#statFsFiles").textContent = totalFiles + " files";
+      if (window.AzGameFs) window.AzGameFs.refreshTree();
       appendLog(
         "[Assets] Audio ready (" + audioCount + " files" + (audioPkg.cached ? ", cached" : "") + ").",
         "ok"
@@ -1493,6 +1513,7 @@
 
       if (bar) bar.style.width = "100%";
       if ($("#statFsFiles")) $("#statFsFiles").textContent = coreCount + " files";
+      if (window.AzGameFs) window.AzGameFs.refreshTree();
       appendLog(
         "[Assets] Mounted " + coreCount + " core files (" +
         (coreRaw.byteLength / 1048576).toFixed(2) + " MB raw" +
@@ -1710,27 +1731,31 @@
       window.location.reload();
       return;
     }
-    if (!stagedModPath && mountedResmodCount === 0 && !activeBootPhase && !activeModUsesStage) return;
+    if (!stagedModPath && mountedResmodCount === 0 && !activeBootPhase && !activeBootTookStageLoad) return;
     var prevPhase = stagedModPhase;
-    var needReboot = (activeBootPhase === "before-launcher" || prevPhase === "before-launcher" || activeModUsesStage);
-    setStagedMod("", "", 0, "");
-    activeModUsesStage = false;
+    var needLauncherRestart = (prevPhase === "before-launcher" || activeBootPhase === "before-launcher");
+    var needEngineReboot = !!activeBootTookStageLoad;
+    setStagedMod("", "", 0, "", false);
     if (window.AzIdeFs && window.Module && window.Module.FS) {
-      window.AzIdeFs.clearResmodFromMemfs(window.Module.FS);
+      var clr = function () { window.AzIdeFs.clearResmodFromMemfs(window.Module.FS); };
+      if (window.AzGameFs) window.AzGameFs.runMuted(clr);
+      else clr();
+      if (window.AzGameFs) window.AzGameFs.refreshTree();
     }
     mountedResmodCount = 0;
     if (runtimeState.activeDialog) {
-      if (needReboot) restartLauncher();
+      if (needLauncherRestart) restartLauncher();
       appendLog("[Forge] Mod state and overrides reset.", "warn");
     } else if (runtimeState.engineInited && canCallWasmSync()) {
-      if (needReboot) {
-        appendLog("[Forge] Stage/Launcher mod cleared. Returning to clean Start Launcher...", "warn");
+      if (needEngineReboot) {
+        appendLog("[Forge] Stage::TakeLoad mod cleared. Returning to clean Start Launcher...", "warn");
         ccallInt("AzPlayground_RequestReturnToLauncher", [], []);
       } else {
         ccallVoid("AzPlayground_UnloadMod", [], []);
+        activeBootPhase = "";
         appendLog("[Forge] Mod state and overrides reset.", "warn");
       }
-    } else if (runtimeState.bootInFlight && needReboot) {
+    } else if (runtimeState.bootInFlight && needEngineReboot) {
       runtimeState.pendingPostBootAction = function () {
         if (canCallWasmSync()) ccallInt("AzPlayground_RequestReturnToLauncher", [], []);
       };
@@ -1806,6 +1831,9 @@
     },
     onRuntimeInitialized: function () {
       runtimeState.wasmReady = true;
+      if (window.AzGameFs && window.Module && window.Module.FS) {
+        window.AzGameFs.attach(window.Module.FS);
+      }
       unpackAssetsAndStartLauncher();
       requestAnimationFrame(frameLoop);
     }

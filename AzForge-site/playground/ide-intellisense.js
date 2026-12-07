@@ -182,13 +182,16 @@
     if (cIndex) return Promise.resolve(cIndex);
     if (docsLoadPromise) return docsLoadPromise;
     var lang = currentLang();
-    var files = [
-      "../docs/js/data.js",
-      "../docs/js/desc-" + lang + "-1.js",
-      "../docs/js/desc-" + lang + "-2.js",
-      "../docs/js/desc-" + lang + "-3.js"
-    ];
-    docsLoadPromise = Promise.all(files.map(loadScript)).then(function () {
+    // Load data.js and desc-{lang}-1.js BEFORE parts 2 & 3 so the shared description map exists first.
+    docsLoadPromise = Promise.all([
+      loadScript("../docs/js/data.js"),
+      loadScript("../docs/js/desc-" + lang + "-1.js")
+    ]).then(function () {
+      return Promise.all([
+        loadScript("../docs/js/desc-" + lang + "-2.js"),
+        loadScript("../docs/js/desc-" + lang + "-3.js")
+      ]);
+    }).then(function () {
       cIndex = buildCIndex();
       return cIndex;
     }).catch(function () {

@@ -1,8 +1,4 @@
-/* AzForge Web IDE — VS Code-style Multi-File Workbench Shell & Monaco Wrapper (Aurora Glass).
- * Phase 2: IndexedDB multi-file projects (via window.AzIdeFs), collapsible hierarchical Explorer
- * (create/rename/delete files & folders, drag-and-drop & upload to resmod/), project switcher,
- * inline dialogs (no browser prompt/confirm), binary image/audio preview, live mod.json
- * validation, Azangara $-script highlighting, multi-file Clang squiggles & clickable Problems. */
+/* AzForge Web IDE — VS Code-style Multi-File Workbench Shell & Monaco Wrapper */
 (function () {
   "use strict";
 
@@ -30,16 +26,18 @@
     monacoLoading: false,
     monacoFailed: false,
     ready: false,
-    activeTab: "welcome", // "welcome" | relative file path
+    activeTab: "welcome", // "welcome" | relative project path | "@game/<rel>"
     openTabs: ["welcome"],
     sidebarOpen: false,
+    sidebarMode: "explorer", // "explorer" | "gamefs"
+    suppressModelSave: false,
     selectedDir: "",      // target directory for New File / New Folder / Upload
     collapsedDirs: {},    // dirPath -> true
     dirtyFiles: {},       // path -> true
     saveTimers: {},       // path -> timeout id
     clangDiags: [],
     manifestDiags: [],
-    bottomTab: "console", // "console" | "problems"
+    bottomTab: "console", // "console" | "problems" | "io"
     defaultSource: "",
     onBuild: null,
     onProjectSwitch: null,
@@ -51,6 +49,11 @@
   };
 
   function FS() { return window.AzIdeFs; }
+  function GFS() { return window.AzGameFs; }
+  var GAME_TAB_PREFIX = "@game/";
+  function isGameTab(tabId) { return typeof tabId === "string" && tabId.indexOf(GAME_TAB_PREFIX) === 0; }
+  function gameRelOf(tabId) { return isGameTab(tabId) ? tabId.slice(GAME_TAB_PREFIX.length) : ""; }
+  function gameTabId(rel) { return GAME_TAB_PREFIX + String(rel || "").replace(/^\/+/, ""); }
 
   function escHtml(s) {
     return String(s == null ? "" : s)
@@ -67,6 +70,7 @@
     if (ext === ".cpp" || ext === ".cc" || ext === ".cxx" || ext === ".c" ||
         ext === ".h" || ext === ".hpp" || ext === ".hh" || ext === ".inl") return "cpp";
     if (ext === ".json") return "azjson";
+    if (ext === ".slnx" || ext === ".vcxproj" || ext === ".filters" || ext === ".props" || ext === ".targets" || ext === ".xml") return "azxml";
     if (ext === ".txt" || ext === ".cfg" || ext === ".mis") return "azscript";
     if (ext === ".ini") return "ini";
     return "plaintext";
@@ -85,7 +89,7 @@
     if (ext === ".room") return { text: "RM", cls: "ic-mdl" };
     if (ext === ".dat" || ext === ".sav") return { text: "DAT", cls: "ic-json" };
     if (ext === ".ps" || ext === ".vs" || ext === ".hlsl" || ext === ".glsl" || ext === ".shader") return { text: "FX", cls: "ic-hdr" };
-    if (ext === ".slnx" || ext === ".sln" || ext === ".vcxproj") return { text: "VS", cls: "ic-hdr" };
+    if (ext === ".slnx" || ext === ".sln" || ext === ".vcxproj" || ext === ".filters" || ext === ".props") return { text: "VS", cls: "ic-hdr" };
     if (ext === ".py") return { text: "PY", cls: "ic-scr" };
     if (ext === ".md") return { text: "MD", cls: "ic-txt" };
     var rec = FS() ? FS().getFile(path) : null;
@@ -213,6 +217,30 @@
         }
       });
     }
+    if (!langs.some(function (l) { return l.id === "azxml"; })) {
+      monaco.languages.register({ id: "azxml" });
+      monaco.languages.setMonarchTokensProvider("azxml", {
+        tokenizer: {
+          root: [
+            [/<!--/, "comment", "@comment"],
+            [/<\?[\w:-]+/, "keyword.directive", "@tag"],
+            [/<\/?[\w:.-]+/, "type", "@tag"],
+            [/\$\([^)]+\)/, "variable"]
+          ],
+          tag: [
+            [/[/?]?>/, "type", "@pop"],
+            [/[\w:.-]+(?=\s*=)/, "keyword"],
+            [/"[^"]*"/, "string"],
+            [/'[^']*'/, "string"],
+            [/=/, "delimiter"]
+          ],
+          comment: [
+            [/-->/, "comment", "@pop"],
+            [/./, "comment"]
+          ]
+        }
+      });
+    }
   }
 
   /* ---------- VS Code-style in-editor Toast Notifications ---------- */
@@ -259,10 +287,10 @@
   /* ---------- Persistence & Live mod.json Validation ---------- */
   function persistTabState() {
     if (!FS() || !state.ready) return;
-    var fileTabs = state.openTabs.filter(function (t) { return t !== "welcome"; });
+    var fileTabs = state.openTabs.filter(function (t) { return t !== "welcome" && !isGameTab(t); });
     FS().updateProjectMeta({
       openTabs: fileTabs,
-      activeFile: state.activeTab === "welcome" ? (fileTabs[0] || "Mod.cpp") : state.activeTab
+      activeFile: (state.activeTab === "welcome" || isGameTab(state.activeTab)) ? (fileTabs[0] || "Mod.cpp") : state.activeTab
     });
   }
 
@@ -278,6 +306,21 @@
   }
 
   function scheduleSaveFile(path, content) {
+    if (isGameTab(path)) {
+      if (!GFS()) return;
+      var gRel = gameRelOf(path);
+      state.dirtyFiles[path] = true;
+      renderTabs();
+      if (state.saveTimers[path]) clearTimeout(state.saveTimers[path]);
+      state.saveTimers[path] = setTimeout(function () {
+        delete state.saveTimers[path];
+        GFS().writeText(gRel, content);
+        delete state.dirtyFiles[path];
+        renderTabs();
+        updateGameFsBar();
+      }, 350);
+      return;
+    }
     if (!FS()) return;
     var ap = FS().getActiveProject();
     var ownerProjId = ap ? ap.id : "";
@@ -304,20 +347,34 @@
     var apObj = FS().getActiveProject();
     var ownerProjId = apObj ? apObj.id : "";
     var pending = [];
+    var savedGameFile = false;
     Object.keys(state.saveTimers).forEach(function (path) {
       clearTimeout(state.saveTimers[path]);
       delete state.saveTimers[path];
       var m = state.models[path];
       var val = m ? m.getValue() : null;
       if (val !== null) {
-        pending.push(FS().writeFile(path, val, "text", ownerProjId).then(function (saved) {
-          if (!saved) return;
+        if (isGameTab(path)) {
+          if (GFS()) {
+            GFS().writeText(gameRelOf(path), val);
+            savedGameFile = true;
+          }
           delete state.dirtyFiles[path];
-          if (path === "mod.json") revalidateManifest(val);
-        }));
+        } else {
+          pending.push(FS().writeFile(path, val, "text", ownerProjId).then(function (saved) {
+            if (!saved) return;
+            delete state.dirtyFiles[path];
+            if (path === "mod.json") revalidateManifest(val);
+          }));
+        }
       }
     });
-    if (state.activeTab !== "welcome" && state.models[state.activeTab]) {
+    if (isGameTab(state.activeTab) && state.models[state.activeTab] && GFS()) {
+      var gr = gameRelOf(state.activeTab);
+      GFS().writeText(gr, state.models[state.activeTab].getValue());
+      delete state.dirtyFiles[state.activeTab];
+      savedGameFile = true;
+    } else if (state.activeTab !== "welcome" && state.models[state.activeTab]) {
       var ap = state.activeTab;
       var av = state.models[ap].getValue();
       var cur = FS().getFile(ap);
@@ -332,12 +389,17 @@
     return Promise.all(pending).then(function () {
       renderTabs();
       updateWelcomeInfo();
+      if (savedGameFile) updateGameFsBar();
       if (showToast) {
-        notify(
-          T("Сохранено в IndexedDB", "Saved to IndexedDB"),
-          state.activeTab !== "welcome" ? state.activeTab : "",
-          "ok"
-        );
+        if (isGameTab(state.activeTab)) {
+          notify(T("Сохранено в MEMFS", "Saved to MEMFS"), "/" + gameRelOf(state.activeTab), "ok");
+        } else {
+          notify(
+            T("Сохранено в IndexedDB", "Saved to IndexedDB"),
+            state.activeTab !== "welcome" ? state.activeTab : "",
+            "ok"
+          );
+        }
       }
     });
   }
@@ -377,18 +439,34 @@
   }
 
   function getOrCreateModel(path) {
-    if (!state.monaco || !FS()) return null;
+    if (!state.monaco) return null;
     if (state.models[path]) return state.models[path];
-    var rec = FS().getFile(path);
-    if (!rec || rec.kind !== "text") return null;
-    var uri = state.monaco.Uri.parse("file:///" + encodeURI(path));
+    var contentStr = "";
+    var langPath = path;
+    var uriStr = "";
+    if (isGameTab(path)) {
+      if (!GFS()) return null;
+      var gRec = GFS().readFile(gameRelOf(path));
+      if (!gRec || gRec.kind !== "text") return null;
+      contentStr = String(gRec.text || "");
+      langPath = gRec.rel;
+      uriStr = "memfs:///" + encodeURI(gRec.rel);
+    } else {
+      if (!FS()) return null;
+      var rec = FS().getFile(path);
+      if (!rec || rec.kind !== "text") return null;
+      contentStr = String(rec.content || "");
+      uriStr = "file:///" + encodeURI(path);
+    }
+    var uri = state.monaco.Uri.parse(uriStr);
     var existing = state.monaco.editor.getModel(uri);
     if (existing) {
       try { existing.dispose(); } catch (e) {}
     }
-    var model = state.monaco.editor.createModel(String(rec.content || ""), langForPath(path), uri);
+    var model = state.monaco.editor.createModel(contentStr, langForPath(langPath), uri);
     state.models[path] = model;
     state.modelSubs[path] = model.onDidChangeContent(function () {
+      if (state.suppressModelSave) return;
       var val = model.getValue();
       var ta = $("#codeEditor");
       if (ta && state.activeTab === path) ta.value = val;
@@ -400,15 +478,135 @@
   /* ---------- Fallback <textarea> sync ---------- */
   function syncFallbackTextarea() {
     var ta = $("#codeEditor");
-    if (!ta || !FS()) return;
-    var rec = FS().getFile(state.activeTab);
-    if (rec && rec.kind === "text") {
-      ta.readOnly = false;
-      if (ta.value !== rec.content) ta.value = String(rec.content || "");
-    } else {
-      ta.readOnly = true;
-      ta.value = "";
+    if (!ta) return;
+    if (isGameTab(state.activeTab) && GFS()) {
+      var gRec = GFS().readFile(gameRelOf(state.activeTab));
+      if (gRec && gRec.kind === "text") {
+        ta.readOnly = false;
+        if (ta.value !== gRec.text) ta.value = String(gRec.text || "");
+        return;
+      }
+    } else if (FS()) {
+      var rec = FS().getFile(state.activeTab);
+      if (rec && rec.kind === "text") {
+        ta.readOnly = false;
+        if (ta.value !== rec.content) ta.value = String(rec.content || "");
+        return;
+      }
     }
+    ta.readOnly = true;
+    ta.value = "";
+  }
+
+  /* ---------- MEMFS Editor Bar & Copy-to-resmod ---------- */
+  function updateGameFsBar() {
+    var bar = $("#ideGameFsBar");
+    if (!bar) return;
+    if (!isGameTab(state.activeTab) || !GFS()) {
+      bar.classList.add("hidden");
+      return;
+    }
+    var rel = gameRelOf(state.activeTab);
+    var gRec = GFS().readFile(rel);
+    if (!gRec || gRec.kind !== "text") {
+      bar.classList.add("hidden");
+      return;
+    }
+    bar.classList.remove("hidden");
+    var pathEl = $("#gfsBarPath");
+    if (pathEl) {
+      pathEl.textContent = "/" + gRec.rel + " · " + GFS().formatBytes(gRec.size);
+      pathEl.title = "/" + gRec.rel;
+    }
+    var encEl = $("#gfsBarEnc");
+    if (encEl) encEl.textContent = gRec.encoding === "windows-1251" ? "CP1251" : "UTF-8";
+    var edEl = $("#gfsBarEdited");
+    if (edEl) {
+      edEl.textContent = T("ИЗМ.", "EDITED");
+      edEl.classList.toggle("hidden", !gRec.edited);
+    }
+    var modEl = $("#gfsBarMod");
+    if (modEl) modEl.classList.toggle("hidden", !gRec.isMod);
+    var revBtn = $("#btnGfsBarRevert");
+    if (revBtn) revBtn.disabled = !gRec.hasOriginal;
+    var resBtn = $("#btnGfsBarResmod");
+    if (resBtn) resBtn.disabled = !(FS() && FS().getActiveProject());
+  }
+
+  function reloadGameTab(rel) {
+    var id = gameTabId(rel);
+    if (!GFS()) return;
+    if (state.saveTimers[id]) { clearTimeout(state.saveTimers[id]); delete state.saveTimers[id]; }
+    delete state.dirtyFiles[id];
+    var fresh = GFS().readFile(rel);
+    if (!fresh) {
+      disposeModel(id);
+      closeTab(id);
+      return;
+    }
+    if (fresh.kind === "text" && state.models[id]) {
+      state.suppressModelSave = true;
+      try { state.models[id].setValue(fresh.text); } finally { state.suppressModelSave = false; }
+      var ta = $("#codeEditor");
+      if (ta && state.activeTab === id) ta.value = fresh.text;
+      updateGameFsBar();
+      renderTabs();
+      updateStatusBar();
+    } else {
+      disposeModel(id);
+      if (state.activeTab === id) activateTab(id);
+    }
+  }
+
+  function copyGameFileToResmod(rel) {
+    if (!GFS() || !FS()) return;
+    var ap = FS().getActiveProject();
+    if (!ap) {
+      notify(T("Нет активного проекта", "No active project"), T("Создай проект (+), чтобы копировать в resmod/.", "Create a project (+) to copy into resmod/."), "info");
+      return;
+    }
+    var id = gameTabId(rel);
+    if (state.models[id]) {
+      GFS().writeText(rel, state.models[id].getValue());
+      delete state.dirtyFiles[id];
+    }
+    var rec = GFS().readFile(rel);
+    if (!rec) {
+      notify(T("Файл не найден", "File not found"), rel, "err");
+      return;
+    }
+    var dstPath = "resmod/" + rec.rel;
+    var payload = rec.kind === "text" ? rec.text : rec.bytes.slice().buffer;
+    FS().writeFile(dstPath, payload, rec.kind, ap.id).then(function (saved) {
+      if (!saved) return;
+      if (window.Module && window.Module.FS) {
+        GFS().runMuted(function () { FS().mountResmodToMemfs(window.Module.FS); });
+      }
+      GFS().refreshTree();
+      renderExplorer();
+      updateGameFsBar();
+      if (state.activeTab === id && rec.kind === "binary") activateTab(id);
+      notify(T("Скопировано в resmod/", "Copied to resmod/"), dstPath + " → /mod_files/", "ok");
+    }).catch(function (err) {
+      notify(T("Ошибка копирования", "Copy failed"), err && err.message ? err.message : String(err), "err");
+    });
+  }
+
+  function openGameFile(rel, opts) {
+    opts = opts || {};
+    if (!GFS() || !rel) return;
+    var clean = String(rel).replace(/^\/+/, "");
+    if (!GFS().exists(clean)) {
+      notify(T("Файл не найден в MEMFS", "File not found in MEMFS"), "/" + clean, "warn");
+      return;
+    }
+    if (opts.showGameFsSidebar) {
+      setSidebarMode("gamefs", true);
+    }
+    GFS().setSelected(clean);
+    var id = gameTabId(clean);
+    disposeModel(id);
+    activateTab(id);
   }
 
   /* ---------- Self-hosted Monaco AMD Loader with CDN & Textarea Fallback ---------- */
@@ -561,8 +759,11 @@
     }
 
     if (state.activeTab !== "welcome") {
-      var rec = FS() ? FS().getFile(state.activeTab) : null;
-      if (rec && rec.kind === "text") {
+      var isGT = isGameTab(state.activeTab);
+      var canText = isGT
+        ? (GFS() && (GFS().readFile(gameRelOf(state.activeTab)) || {}).kind === "text")
+        : (FS() && (FS().getFile(state.activeTab) || {}).kind === "text");
+      if (canText) {
         var m = getOrCreateModel(state.activeTab);
         if (m) editor.setModel(m);
         editor.layout();
@@ -716,18 +917,25 @@
   }
 
   function setBottomTab(tab) {
-    state.bottomTab = tab === "problems" ? "problems" : "console";
+    state.bottomTab = (tab === "problems" || tab === "io") ? tab : "console";
+    var isCon = state.bottomTab === "console";
     var isProb = state.bottomTab === "problems";
+    var isIo = state.bottomTab === "io";
     var btnCon = $("#tabLogConsole");
     var btnProb = $("#tabLogProblems");
+    var btnIo = $("#tabLogIo");
     var logBody = $("#logOutput");
     var probBody = $("#problemsOutput");
+    var ioBody = $("#ioOutput");
     var clearBtn = $("#btnClearLog");
-    if (btnCon) btnCon.classList.toggle("active", !isProb);
+    if (btnCon) btnCon.classList.toggle("active", isCon);
     if (btnProb) btnProb.classList.toggle("active", isProb);
-    if (logBody) logBody.classList.toggle("hidden", isProb);
+    if (btnIo) btnIo.classList.toggle("active", isIo);
+    if (logBody) logBody.classList.toggle("hidden", !isCon);
     if (probBody) probBody.classList.toggle("hidden", !isProb);
+    if (ioBody) ioBody.classList.toggle("hidden", !isIo);
     if (clearBtn) clearBtn.classList.toggle("hidden", isProb);
+    if (isIo && GFS()) GFS().renderIo();
   }
 
   function setDiagnostics(diags, opts) {
@@ -1093,13 +1301,24 @@
     return root;
   }
 
-  function renderExplorer() {
+  function syncSidebarUi() {
     var sb = $("#ideSidebar");
     if (sb) sb.classList.toggle("open", !!state.sidebarOpen);
+    var expPane = $("#ideExplorerPane");
+    var gfsPane = $("#ideGameFsPane");
+    var isGfs = state.sidebarMode === "gamefs";
+    if (expPane) expPane.classList.toggle("hidden", isGfs);
+    if (gfsPane) gfsPane.classList.toggle("hidden", !isGfs);
     var actExp = $("#actExplorer");
+    var actGfs = $("#actGameFs");
     var actWel = $("#actWelcome");
-    if (actExp) actExp.classList.toggle("active", !!state.sidebarOpen);
+    if (actExp) actExp.classList.toggle("active", !!state.sidebarOpen && !isGfs);
+    if (actGfs) actGfs.classList.toggle("active", !!state.sidebarOpen && isGfs);
     if (actWel) actWel.classList.toggle("active", state.activeTab === "welcome");
+  }
+
+  function renderExplorer() {
+    syncSidebarUi();
 
     var treeEl = $("#ideTree");
     if (!treeEl || !FS() || !state.ready) return;
@@ -1260,7 +1479,7 @@
     }
   }
 
-  /* ---------- Phase 3: ZIP Export/Import, URL Share & Local Folder Sync ---------- */
+  /* ---------- ZIP Export/Import, .azlink Share & Local Folder Sync ---------- */
   function updateFolderSyncUi() {
     var share = window.AzIdeShare;
     var canFolder = !!(share && share.supportsLocalFolder && share.supportsLocalFolder());
@@ -1283,19 +1502,70 @@
     }
   }
 
-  function exportProjectZip() {
+  function exportProjectZip(includeVs) {
+    toggleExportMenu(false);
     if (!window.AzIdeShare || !FS() || !state.ready) return;
+    if (!FS().getActiveProject()) {
+      notify(T("Нет проекта", "No active project"), "", "info");
+      return;
+    }
     flushAllPendingSaves(false).then(function () {
-      return window.AzIdeShare.exportActiveProjectZip();
+      return window.AzIdeShare.exportActiveProjectZip({ includeVs: includeVs !== false });
     }).then(function (info) {
+      var extra = (info.addedVs && info.addedVs.length)
+        ? (" · +" + info.addedVs.join(", "))
+        : "";
       notify(
         T("Архив скачан", "Exported ZIP"),
-        info.fileName + " (" + info.fileCount + " · " + FS().formatBytes(info.bytes) + ")",
+        info.fileName + " (" + info.fileCount + " · " + FS().formatBytes(info.bytes) + extra + ")",
         "ok"
       );
     }).catch(function (err) {
       notify(T("Ошибка экспорта", "Export failed"), err && err.message ? err.message : String(err), "err");
     });
+  }
+
+  function addVsSolutionFiles() {
+    toggleExportMenu(false);
+    if (!window.AzIdeShare || !FS() || !state.ready) return;
+    if (!FS().getActiveProject()) {
+      notify(T("Нет проекта", "No active project"), "", "info");
+      return;
+    }
+    flushAllPendingSaves(false).then(function () {
+      return window.AzIdeShare.addVsSolutionToActiveProject({ overwrite: false });
+    }).then(function (res) {
+      if (!res.created.length) {
+        if (res.slnxPath && FS().getFile(res.slnxPath)) activateTab(res.slnxPath);
+        notify(
+          T("Visual Studio уже настроен", "VS files already exist"),
+          res.slnxPath || ".slnx",
+          "info"
+        );
+        return;
+      }
+      renderExplorer();
+      renderTabs();
+      updateWelcomeInfo();
+      if (res.slnxPath && FS().getFile(res.slnxPath)) activateTab(res.slnxPath);
+      notify(
+        T("Созданы файлы Visual Studio", "Generated Visual Studio files"),
+        res.created.join(", "),
+        "ok"
+      );
+    }).catch(function (err) {
+      notify(T("Ошибка генерации .slnx", ".slnx generation failed"), err && err.message ? err.message : String(err), "err");
+    });
+  }
+
+  function toggleExportMenu(show) {
+    var menu = $("#ideExportMenu");
+    var btn = $("#btnExportZip");
+    if (!menu || !btn) return;
+    var open = (typeof show === "boolean") ? show : menu.classList.contains("hidden");
+    if (open) toggleImportMenu(false);
+    menu.classList.toggle("hidden", !open);
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
   }
 
   function importZipArchive(file) {
@@ -1318,6 +1588,7 @@
     var btn = $("#btnImportMenu");
     if (!menu || !btn) return;
     var open = (typeof show === "boolean") ? show : menu.classList.contains("hidden");
+    if (open) toggleExportMenu(false);
     menu.classList.toggle("hidden", !open);
     btn.setAttribute("aria-expanded", open ? "true" : "false");
   }
@@ -1419,21 +1690,25 @@
     var counts = diagCountsByFile().byFile;
     bar.innerHTML = "";
     state.openTabs.forEach(function (tabId) {
-      var ic = iconForPath(tabId);
+      var isGT = isGameTab(tabId);
+      var rawPath = isGT ? gameRelOf(tabId) : tabId;
+      var ic = iconForPath(rawPath);
       var btn = document.createElement("div");
-      btn.className = "ide-tab" + (state.activeTab === tabId ? " active" : "");
+      btn.className = "ide-tab" + (state.activeTab === tabId ? " active" : "") + (isGT ? " is-gamefs" : "");
       btn.setAttribute("role", "tab");
       btn.setAttribute("aria-selected", state.activeTab === tabId ? "true" : "false");
       btn.setAttribute("data-tab", tabId);
-      btn.title = tabId === "welcome" ? T("Старт", "Welcome") : tabId;
+      btn.title = tabId === "welcome"
+        ? T("Старт", "Welcome")
+        : (isGT ? ("MEMFS: /" + rawPath) : tabId);
 
-      var label = tabId === "welcome" ? T("Старт", "Welcome") : baseName(tabId);
-      var fc = counts[tabId];
+      var label = tabId === "welcome" ? T("Старт", "Welcome") : baseName(rawPath);
+      var fc = isGT ? null : counts[tabId];
       var badge = "";
       if (fc && fc.errs > 0) {
         badge = '<span class="ide-tab-err">' + fc.errs + "</span>";
-      } else if (state.dirtyFiles[tabId]) {
-        badge = '<span class="ide-tab-dirty" title="' + escHtml(T("Сохранение...", "Saving...")) + '"></span>';
+      } else if (state.dirtyFiles[tabId] || (isGT && GFS() && GFS().isEdited(rawPath))) {
+        badge = '<span class="ide-tab-dirty" title="' + escHtml(isGT ? T("Изменён в MEMFS", "Edited in MEMFS") : T("Сохранение...", "Saving...")) + '"></span>';
       }
       var closeBtn = state.openTabs.length > 1
         ? '<button type="button" class="ide-tab-x" aria-label="Close">×</button>'
@@ -1497,6 +1772,27 @@
       if (langEl) langEl.textContent = "AzForge Studio";
       return;
     }
+    if (isGameTab(state.activeTab) && GFS()) {
+      var gRec = GFS().readFile(gameRelOf(state.activeTab));
+      if (gRec && gRec.kind === "binary") {
+        if (posEl) posEl.textContent = GFS().formatBytes(gRec.size);
+        if (langEl) langEl.textContent = "MEMFS Binary";
+        return;
+      }
+      var gl = langForPath(gameRelOf(state.activeTab));
+      if (langEl) {
+        langEl.textContent = "MEMFS · " + (gl === "azscript" ? "AzScript" : gl === "ini" ? "INI" : gl === "azjson" ? "JSON" : gl === "cpp" ? "C++" : "Text");
+      }
+      if (posEl) {
+        if (state.editor && state.editor.getModel()) {
+          var gpos = state.editor.getPosition();
+          posEl.textContent = gpos ? ("Ln " + gpos.lineNumber + ", Col " + gpos.column) : "Ln 1, Col 1";
+        } else {
+          posEl.textContent = "Ln 1, Col 1";
+        }
+      }
+      return;
+    }
     var rec = FS() ? FS().getFile(state.activeTab) : null;
     if (rec && rec.kind === "binary") {
       if (posEl) posEl.textContent = FS().formatBytes(rec.size);
@@ -1508,6 +1804,7 @@
       langEl.textContent = lang === "cpp"
         ? (state.monacoFailed ? "C++17 (basic)" : "C++17")
         : lang === "azjson" ? "JSON"
+        : lang === "azxml" ? "XML"
         : lang === "azscript" ? "AzScript"
         : "Text";
     }
@@ -1522,33 +1819,54 @@
   }
 
   function activateTab(tabId) {
-    if (tabId !== "welcome" && FS() && !FS().getFile(tabId)) {
+    var isGT = isGameTab(tabId);
+    if (isGT) {
+      if (!GFS() || !GFS().exists(gameRelOf(tabId))) {
+        tabId = "welcome";
+        isGT = false;
+      }
+    } else if (tabId !== "welcome" && FS() && !FS().getFile(tabId)) {
       tabId = "welcome";
     }
     if (state.openTabs.indexOf(tabId) === -1) {
       state.openTabs.push(tabId);
     }
     state.activeTab = tabId;
+    if (GFS()) GFS().setSelected(isGT ? gameRelOf(tabId) : "");
 
     var welcomeEl = $("#ideWelcome");
     var codeStage = $("#ideCodeStage");
     var binView = $("#ideBinaryView");
     var isWelcome = tabId === "welcome";
-    var rec = (!isWelcome && FS()) ? FS().getFile(tabId) : null;
-    var isBin = !!(rec && rec.kind === "binary");
+    var gRec = (isGT && GFS()) ? GFS().readFile(gameRelOf(tabId)) : null;
+    var rec = (!isWelcome && !isGT && FS()) ? FS().getFile(tabId) : null;
+    var isBin = isGT ? !!(gRec && gRec.kind === "binary") : !!(rec && rec.kind === "binary");
 
     if (welcomeEl) welcomeEl.classList.toggle("hidden", !isWelcome);
     if (codeStage) codeStage.classList.toggle("hidden", isWelcome || isBin);
     if (binView) binView.classList.toggle("hidden", !isBin);
 
     if (isBin) {
-      renderBinaryPreview(rec);
+      if (isGT && gRec) {
+        revokePreviewBlob();
+        var box = $("#ideBinaryView");
+        if (box) {
+          state.previewBlobUrl = GFS().renderBinaryInspector(box, gRec, {
+            hasProject: !!(FS() && FS().getActiveProject()),
+            onReload: function () { activateTab(tabId); }
+          }) || "";
+        }
+      } else {
+        renderBinaryPreview(rec);
+      }
     } else {
       revokePreviewBlob();
     }
 
+    updateGameFsBar();
     renderTabs();
     renderExplorer();
+    if (state.sidebarOpen && state.sidebarMode === "gamefs" && GFS()) GFS().renderTree();
     updateStatusBar();
     persistTabState();
 
@@ -1575,6 +1893,7 @@
   function closeTab(tabId) {
     var idx = state.openTabs.indexOf(tabId);
     if (idx === -1) return;
+    if (isGameTab(tabId)) disposeModel(tabId);
     state.openTabs.splice(idx, 1);
     if (!state.openTabs.length) {
       state.openTabs.push("welcome");
@@ -1589,8 +1908,31 @@
     }
   }
 
+  function setSidebarMode(mode, forceOpen) {
+    var nextMode = mode === "gamefs" ? "gamefs" : "explorer";
+    if (typeof forceOpen === "boolean") {
+      state.sidebarMode = nextMode;
+      state.sidebarOpen = forceOpen;
+    } else if (state.sidebarOpen && state.sidebarMode === nextMode) {
+      state.sidebarOpen = false;
+    } else {
+      state.sidebarMode = nextMode;
+      state.sidebarOpen = true;
+    }
+    try { localStorage.setItem(SIDEBAR_KEY, state.sidebarOpen ? "1" : "0"); } catch (e) {}
+    syncSidebarUi();
+    if (state.sidebarOpen) {
+      if (state.sidebarMode === "gamefs" && GFS()) GFS().renderTree();
+      else renderExplorer();
+    }
+    if (state.editor && state.activeTab !== "welcome") {
+      requestAnimationFrame(syncMinimapAndLayout);
+    }
+  }
+
   function setSidebarOpen(open) {
     state.sidebarOpen = !!open;
+    if (open) state.sidebarMode = "explorer";
     try { localStorage.setItem(SIDEBAR_KEY, state.sidebarOpen ? "1" : "0"); } catch (e) {}
     renderExplorer();
     if (state.editor && state.activeTab !== "welcome") {
@@ -2022,6 +2364,9 @@
       ["#btnWelcomeImportAzlink", ".azlink", ".azlink"],
       ["#btnWelcomeOpenFolder", "Папка с ПК", "Local folder"],
       ["#lblImportMenu", "Импорт", "Import"],
+      ["#lblExportOptVsZip", "С Visual Studio (.slnx)", "With VS (.slnx)"],
+      ["#lblExportOptRawZip", "Только файлы", "Source only"],
+      ["#lblExportOptAddSlnx", "Создать в проекте", "Add to project"],
       ["#lblImportOptZip", "Архив проекта", "Project archive"],
       ["#lblImportOptAzlink", "Файл-ссылка", "Share link file"],
       ["#lblExplorerHead", "ПРОВОДНИК", "EXPLORER"],
@@ -2073,7 +2418,9 @@
     renderProblemsPanel();
     updateStatusBar();
     if (refreshSplitterTitlesFn) refreshSplitterTitlesFn();
-    if (window.AzRefreshPhase4I18n) window.AzRefreshPhase4I18n();
+    if (GFS()) GFS().applyI18n();
+    updateGameFsBar();
+    if (window.AzRefreshStatusI18n) window.AzRefreshStatusI18n();
   }
 
   /* ---------- Init ---------- */
@@ -2127,7 +2474,19 @@
     var btnWelDir = $("#btnWelcomeOpenFolder");
     if (btnWelDir) btnWelDir.addEventListener("click", openLocalFolderProject);
     var btnExpZip = $("#btnExportZip");
-    if (btnExpZip) btnExpZip.addEventListener("click", exportProjectZip);
+    if (btnExpZip) {
+      btnExpZip.addEventListener("click", function (e) {
+        e.stopPropagation();
+        if (btnExpZip.disabled) return;
+        toggleExportMenu();
+      });
+    }
+    var btnExpVs = $("#btnExportOptVsZip");
+    if (btnExpVs) btnExpVs.addEventListener("click", function () { exportProjectZip(true); });
+    var btnExpRaw = $("#btnExportOptRawZip");
+    if (btnExpRaw) btnExpRaw.addEventListener("click", function () { exportProjectZip(false); });
+    var btnExpAdd = $("#btnExportOptAddSlnx");
+    if (btnExpAdd) btnExpAdd.addEventListener("click", addVsSolutionFiles);
     var btnImpMenu = $("#btnImportMenu");
     if (btnImpMenu) {
       btnImpMenu.addEventListener("click", function (e) {
@@ -2142,9 +2501,11 @@
     document.addEventListener("click", function (e) {
       var wrap = $("#ideImportWrap");
       if (wrap && !wrap.contains(e.target)) toggleImportMenu(false);
+      var ewrap = $("#ideExportWrap");
+      if (ewrap && !ewrap.contains(e.target)) toggleExportMenu(false);
     });
     document.addEventListener("keydown", function (e) {
-      if (e.key === "Escape") toggleImportMenu(false);
+      if (e.key === "Escape") { toggleImportMenu(false); toggleExportMenu(false); }
     });
     var btnShare = $("#btnShareUrl");
     if (btnShare) btnShare.addEventListener("click", shareProjectUrl);
@@ -2171,7 +2532,9 @@
     var actWel = $("#actWelcome");
     if (actWel) actWel.addEventListener("click", function () { activateTab("welcome"); });
     var actExp = $("#actExplorer");
-    if (actExp) actExp.addEventListener("click", function () { setSidebarOpen(!state.sidebarOpen); });
+    if (actExp) actExp.addEventListener("click", function () { setSidebarMode("explorer"); });
+    var actGfs = $("#actGameFs");
+    if (actGfs) actGfs.addEventListener("click", function () { setSidebarMode("gamefs"); });
     var actCtor = $("#actConstructor");
     if (actCtor) actCtor.addEventListener("click", notifyConstructorSoon);
 
@@ -2278,16 +2641,63 @@
       if (btnCan) btnCan.addEventListener("click", function () { toggleNewProjectForm(false); });
     }
 
-    // Bottom Console / Problems tabs & Status Bar jump
+    // Bottom Console / Problems / I/O tabs & Status Bar jump
     var btnCon = $("#tabLogConsole");
     if (btnCon) btnCon.addEventListener("click", function () { setBottomTab("console"); });
     var btnProb = $("#tabLogProblems");
     if (btnProb) btnProb.addEventListener("click", function () { setBottomTab("problems"); });
+    var btnIo = $("#tabLogIo");
+    if (btnIo) btnIo.addEventListener("click", function () { setBottomTab("io"); });
     var sbProb = $("#sbProblems");
     if (sbProb) sbProb.addEventListener("click", function () {
       if (ensureConsoleVisibleFn) ensureConsoleVisibleFn();
       setBottomTab("problems");
     });
+
+    // Game Resources (MEMFS) editor toolbar & inspector init
+    var bGfsRel = $("#btnGfsBarReload");
+    if (bGfsRel) bGfsRel.addEventListener("click", function () {
+      if (isGameTab(state.activeTab)) {
+        reloadGameTab(gameRelOf(state.activeTab));
+        notify(T("Перечитано из MEMFS", "Reloaded from MEMFS"), "/" + gameRelOf(state.activeTab), "info");
+      }
+    });
+    var bGfsRes = $("#btnGfsBarResmod");
+    if (bGfsRes) bGfsRes.addEventListener("click", function () {
+      if (isGameTab(state.activeTab)) copyGameFileToResmod(gameRelOf(state.activeTab));
+    });
+    var bGfsRev = $("#btnGfsBarRevert");
+    if (bGfsRev) bGfsRev.addEventListener("click", function () {
+      if (!isGameTab(state.activeTab) || !GFS()) return;
+      var gr = gameRelOf(state.activeTab);
+      var res = GFS().revertFile(gr);
+      if (res.ok) {
+        notify(T("Файл откачен", "File reverted"), "/" + gr, "info");
+      }
+    });
+    var bGfsDl = $("#btnGfsBarDownload");
+    if (bGfsDl) bGfsDl.addEventListener("click", function () {
+      if (isGameTab(state.activeTab) && GFS()) GFS().downloadFile(gameRelOf(state.activeTab));
+    });
+    if (GFS()) {
+      GFS().initUi({
+        onOpenFile: openGameFile,
+        onCopyToResmod: copyGameFileToResmod,
+        onNotify: notify,
+        onFileChanged: function (rel, reason) {
+          var id = gameTabId(rel);
+          if (state.openTabs.indexOf(id) === -1) return;
+          if (reason === "deleted") {
+            disposeModel(id);
+            closeTab(id);
+          } else {
+            reloadGameTab(rel);
+          }
+        },
+        isTreeVisible: function () { return !!(state.sidebarOpen && state.sidebarMode === "gamefs"); },
+        isIoVisible: function () { return state.bottomTab === "io"; }
+      });
+    }
 
     // Offline fallback textarea
     var ta = $("#codeEditor");
@@ -2410,6 +2820,10 @@
     layout: syncMinimapAndLayout,
     resetLayout: function () { if (resetLayoutFn) resetLayoutFn(); },
     ensureConsoleVisible: function () { if (ensureConsoleVisibleFn) ensureConsoleVisibleFn(); },
+    getBottomTab: function () { return state.bottomTab; },
+    setBottomTab: setBottomTab,
+    openGameFile: openGameFile,
+    setSidebarMode: setSidebarMode,
     getMonaco: function () { return state.monaco; },
     getEditor: function () { return state.editor; }
   };

@@ -36,7 +36,7 @@ jobs:
           rsync -a --exclude=/playground/ AzForge-site/ _site/
           if [ -d AzForge-site/playground ]; then
             mkdir -p _site/playground
-            cp AzForge-site/playground/{index.html,playground.css,playground.js,sdk-cpp-index.js,ide-fs.js,ide-share.js,ide-intellisense.js,ide-editor.js,azangara.js} _site/playground/
+            cp AzForge-site/playground/{index.html,playground.css,playground.js,sdk-cpp-index.js,ide-fs.js,ide-share.js,ide-gamefs.js,ide-intellisense.js,ide-editor.js,azangara.js} _site/playground/
             python3 - <<'PY'
           import shutil, subprocess, tarfile, tempfile
           from pathlib import Path
