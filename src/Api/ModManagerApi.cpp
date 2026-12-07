@@ -7,6 +7,7 @@
 #include "src/Core/ForgeLog.h"
 #include "src/Core/ForgePaths.h"
 #include "src/Core/ForgeText.h"
+#include "src/Game/PackageHook.h"
 #include "src/Mods/ModFileSystem.h"
 #include "src/Mods/ModHost.h"
 #include "src/Mods/ModLoadScreen.h"
@@ -71,6 +72,13 @@ namespace Forge
             const std::vector<int> pending = g_pending;
             g_pending.clear();
 
+            // Rebuild resource overrides before reloading so newly enabled mods see their resmod/ during init.
+            ModFileSystem::Build(Records());
+            if (!PackageHook::IsInstalled() && ModFileSystem::FileCount() != 0)
+            {
+                PackageHook::Install();
+            }
+
             const bool onScreen = ModLoadScreen::Enter();
             size_t done = 0;
 
@@ -106,8 +114,6 @@ namespace Forge
                 ModLoadScreen::Report(line);
                 ModLoadScreen::Leave();
             }
-
-            ModFileSystem::Build(Records());
         }
 
         const char* IconFile(const ModRecord& record)

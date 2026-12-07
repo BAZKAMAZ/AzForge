@@ -183,11 +183,7 @@ namespace Forge
         }
 
         ModFileSystem::Build(g_registry.LoadOrder());
-
-        if (ModFileSystem::FileCount() != 0)
-        {
-            PackageHook::Install();
-        }
+        PackageHook::Install();
 
         // Failures are non-fatal: subsystem table entry is null, mod that needs it is refused.
         Install("launcher", &LauncherApi::Install);

@@ -31,6 +31,94 @@
     } catch (e) {}
   }
 
+  /* Smooth ref-counted ducking for OpenAL game audio while IDE audio preview plays */
+  (function initGameAudioDuck() {
+    var depth = 0;
+    var saved = typeof WeakMap !== "undefined" ? new WeakMap() : null;
+    var fallbackSaved = [];
+    var FADE_DOWN_SEC = 0.025;
+    var FADE_UP_SEC = 0.35;
+
+    function getSaved(ctx) {
+      if (saved) return saved.has(ctx) ? saved.get(ctx) : null;
+      for (var i = 0; i < fallbackSaved.length; i++) {
+        if (fallbackSaved[i][0] === ctx) return fallbackSaved[i][1];
+      }
+      return null;
+    }
+    function setSaved(ctx, val) {
+      if (saved) { saved.set(ctx, val); return; }
+      for (var i = 0; i < fallbackSaved.length; i++) {
+        if (fallbackSaved[i][0] === ctx) { fallbackSaved[i][1] = val; return; }
+      }
+      fallbackSaved.push([ctx, val]);
+    }
+    function clearSaved(ctx) {
+      if (saved) { saved.delete(ctx); return; }
+      fallbackSaved = fallbackSaved.filter(function (p) { return p[0] !== ctx; });
+    }
+    function eachAlCtx(fn) {
+      if (typeof window.AL === "undefined" || !window.AL || !window.AL.contexts) return;
+      if (typeof window.AL.contexts.forEach === "function") {
+        window.AL.contexts.forEach(function (c) { if (c && c.gain && c.gain.gain) fn(c); });
+      }
+    }
+    function rampDown() {
+      eachAlCtx(function (c) {
+        var param = c.gain.gain;
+        var prev = getSaved(c);
+        if (prev === null) {
+          var v = Number.isFinite(param.value) ? param.value : 1;
+          setSaved(c, v > 0.001 ? v : 1);
+        }
+        try {
+          if (c.audioCtx && c.audioCtx.state === "running") {
+            var now = c.audioCtx.currentTime;
+            param.cancelScheduledValues(now);
+            param.setValueAtTime(param.value, now);
+            param.linearRampToValueAtTime(0, now + FADE_DOWN_SEC);
+          } else {
+            param.value = 0;
+          }
+        } catch (_) {
+          try { param.value = 0; } catch (_2) {}
+        }
+      });
+    }
+    function rampUp() {
+      eachAlCtx(function (c) {
+        var prev = getSaved(c);
+        if (prev === null) return;
+        clearSaved(c);
+        var param = c.gain.gain;
+        try {
+          if (c.audioCtx && c.audioCtx.state === "running") {
+            var now = c.audioCtx.currentTime;
+            param.cancelScheduledValues(now);
+            param.setValueAtTime(param.value, now);
+            param.linearRampToValueAtTime(prev, now + FADE_UP_SEC);
+          } else {
+            param.value = prev;
+          }
+        } catch (_) {
+          try { param.value = prev; } catch (_2) {}
+        }
+      });
+    }
+    window.AzGameAudioDuck = {
+      acquire: function () {
+        depth++;
+        if (depth === 1) rampDown();
+      },
+      release: function () {
+        if (depth <= 0) return;
+        depth--;
+        if (depth === 0) rampUp();
+      },
+      isDucked: function () { return depth > 0; }
+    };
+  })();
+
   /* ---------- 1b. IndexedDB Versioned Cache + Seedless XOR Unmask + Gzip ---------- */
   var cacheDbPromise = null;
   function openCacheDb() {
@@ -1594,15 +1682,54 @@
     ccallVoid("AzPlayground_OnMouseMove", ["number", "number", "number", "number"], [-1, -1, 1, 1]);
   });
 
+  var heldMouseBtns = {};
+  var heldVks = {};
+  var gameHasFocus = false;
+  window._azGameHasFocus = false;
+
+  function releaseAllHeldKeys() {
+    if (!runtimeState.engineInited || runtimeState.inLauncher) {
+      heldVks = {};
+      return;
+    }
+    Object.keys(heldVks).forEach(function (k) {
+      ccallVoid("AzPlayground_OnKey", ["number", "number"], [parseInt(k, 10), 0]);
+    });
+    heldVks = {};
+  }
+
+  function setGameFocus(flag) {
+    var next = !!flag;
+    if (gameHasFocus === next) return;
+    gameHasFocus = next;
+    window._azGameHasFocus = next;
+    if (!next) releaseAllHeldKeys();
+  }
+
+  window.addEventListener("pointerdown", function (e) {
+    var t = e.target;
+    if (t === canvas) {
+      setGameFocus(true);
+    } else if (t && t.closest && t.closest("#btnPlay, #startOverlay, #launcherLayer")) {
+      setGameFocus(true);
+    } else {
+      setGameFocus(false);
+    }
+  }, true);
+
   canvas.addEventListener("mousedown", function (e) {
-    canvas.focus();
+    setGameFocus(true);
+    canvas.focus({ preventScroll: true });
     if (!runtimeState.engineInited || runtimeState.inLauncher) return;
+    heldMouseBtns[e.button] = true;
     var m = clientCanvasMetrics(e);
     ccallVoid("AzPlayground_OnMouseMove", ["number", "number", "number", "number"], [m.x, m.y, m.w, m.h]);
     ccallVoid("AzPlayground_OnMouseButton", ["number", "number"], [e.button, 1]);
   });
 
   window.addEventListener("mouseup", function (e) {
+    if (!heldMouseBtns[e.button]) return;
+    delete heldMouseBtns[e.button];
     if (!runtimeState.engineInited || runtimeState.inLauncher) return;
     ccallVoid("AzPlayground_OnMouseButton", ["number", "number"], [e.button, 0]);
   });
@@ -1614,24 +1741,18 @@
     ccallVoid("AzPlayground_OnMouseWheel", ["number"], [delta]);
   }, { passive: false });
 
-  var heldVks = {};
   function isTypingInPlaygroundUi() {
     var ae = document.activeElement;
     if (!ae) return false;
     if (ae === $("#consoleInput")) return true;
     if (window.AzIde && window.AzIde.hasFocus()) return true;
+    if (ae.closest && ae.closest("#ideWorkbench, .pg-console-pane, header, .mnav")) return true;
     return /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) || !!ae.isContentEditable;
   }
 
   window.addEventListener("keydown", function (e) {
-    if (isTypingInPlaygroundUi()) return;
+    if (!gameHasFocus || isTypingInPlaygroundUi()) return;
     if (!runtimeState.engineInited || runtimeState.inLauncher) return;
-    // Blur non-text controls (e.g. preset <select> or toolbar buttons) so arrows/Space control the game!
-    var ae = document.activeElement;
-    if (ae && ae !== canvas && ae !== document.body && ae.blur) {
-      ae.blur();
-      canvas.focus();
-    }
     var vk = codeToWin32Vk(e);
     if (vk) {
       heldVks[vk] = true;
@@ -1646,20 +1767,16 @@
   }, true);
 
   window.addEventListener("keyup", function (e) {
-    if (!runtimeState.engineInited || runtimeState.inLauncher) return;
     var vk = codeToWin32Vk(e);
-    if (vk) {
-      delete heldVks[vk];
-      ccallVoid("AzPlayground_OnKey", ["number", "number"], [vk, 0]);
-    }
+    if (!vk || !heldVks[vk]) return;
+    delete heldVks[vk];
+    if (!runtimeState.engineInited || runtimeState.inLauncher) return;
+    ccallVoid("AzPlayground_OnKey", ["number", "number"], [vk, 0]);
   }, true);
 
   window.addEventListener("blur", function () {
-    if (!runtimeState.engineInited || runtimeState.inLauncher) return;
-    Object.keys(heldVks).forEach(function (k) {
-      ccallVoid("AzPlayground_OnKey", ["number", "number"], [parseInt(k, 10), 0]);
-    });
-    heldVks = {};
+    setGameFocus(false);
+    heldMouseBtns = {};
   });
 
   var lastTime = performance.now(), frames = 0, fpsAcc = 0;

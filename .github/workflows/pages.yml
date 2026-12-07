@@ -37,6 +37,9 @@ jobs:
           if [ -d AzForge-site/playground ]; then
             mkdir -p _site/playground
             cp AzForge-site/playground/{index.html,playground.css,playground.js,sdk-cpp-index.js,ide-fs.js,ide-share.js,ide-gamefs.js,ide-intellisense.js,ide-editor.js,azangara.js} _site/playground/
+            if [ -d AzForge-site/playground/custom ]; then
+              cp -r AzForge-site/playground/custom _site/playground/custom
+            fi
             python3 - <<'PY'
           import shutil, subprocess, tarfile, tempfile
           from pathlib import Path

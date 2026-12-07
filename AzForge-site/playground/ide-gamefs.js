@@ -206,6 +206,9 @@
     if (a === 0x4F && b === 0x67 && c === 0x67 && d === 0x53) return "OggS";
     if (a === 0x49 && b === 0x44 && c === 0x33) return "ID3/MP3";
     if (a === 0x50 && b === 0x4B && c === 0x03 && d === 0x04) return "PKZIP";
+    if (u8.length >= 12 && u8[4] === 0x41 && u8[5] === 0x53 && u8[6] === 0x54 && u8[7] === 0x00) return "AST";
+    if (a === 0x50 && b === 0x53 && c === 0x46 && d === 0x00) return "PSF";
+    if (u8.length >= 0x770 && a === 0x41 && b === 0x53 && c === 0x46) return "ASF";
     if (u8.length >= 4 && a >= 32 && a < 127 && b >= 32 && b < 127 && c >= 32 && c < 127 && d >= 32 && d < 127) {
       return String.fromCharCode(a, b, c, d).trim() || (ext ? ext.slice(1).toUpperCase() : "BIN");
     }
@@ -641,6 +644,7 @@
     state.files = files;
     state.dirs = dirs;
     state.modOverrides = modOv;
+    state.scriptRefCache = null;
     state.treeDirty = false;
   }
 
@@ -729,6 +733,78 @@
     var enc = state.encodings[clean] || "utf-8";
     var bytes = encodeTextToBytes(text, enc);
     return writeBytesInternal(clean, bytes);
+  }
+
+  function scanQuotedPaths(text, outSet) {
+    if (!text) return;
+    var rx = /"([^"\r\n]{2,220})"/g;
+    var m;
+    while ((m = rx.exec(text)) !== null) {
+      var raw = m[1].trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "");
+      if (!raw || raw.indexOf("/") === -1 || raw.indexOf("..") !== -1 || /[\x00-\x1f:*?<>|]/.test(raw)) continue;
+      if (!/\.[a-z0-9]{1,8}$/i.test(raw)) continue;
+      outSet[raw.toLowerCase()] = raw;
+    }
+  }
+
+  function getScriptRefPaths() {
+    if (state.scriptRefCache) return state.scriptRefCache;
+    var map = {};
+    if (state.FS && state.files && state.files.length) {
+      runMuted(function () {
+        for (var i = 0; i < state.files.length; i++) {
+          var f = state.files[i];
+          if (!f || !f.relLow.endsWith(".txt")) continue;
+          if (f.relLow.indexOf("scripts/") !== 0 && f.relLow.indexOf("/scripts/") === -1 && f.relLow.indexOf(".mis") === -1) continue;
+          if (f.size > 512 * 1024) continue;
+          try {
+            var abs = f.modOnly ? ("/mod_files/" + f.relLow) : ("/" + f.rel);
+            var u8 = state.FS.readFile(abs);
+            scanQuotedPaths(decodeBytesToText(u8).text, map);
+          } catch (_) {}
+        }
+      });
+    }
+    state.scriptRefCache = Object.keys(map).map(function (k) { return map[k]; });
+    return state.scriptRefCache;
+  }
+
+  function resolvePathsByName(fileName, extraScriptTexts) {
+    if (state.FS && (!state.files.length || state.treeDirty)) {
+      scanMemfs();
+    }
+    var base = String(fileName || "").replace(/\\/g, "/").split("/").pop();
+    var target = base ? base.toLowerCase() : "";
+    if (!target) return [];
+    var seen = {};
+    var out = [];
+    function pushPath(p) {
+      var clean = relOf("/" + p);
+      if (!clean) return;
+      var low = clean.toLowerCase();
+      var b = low.split("/").pop();
+      if (b !== target || seen[low]) return;
+      seen[low] = true;
+      out.push(clean);
+    }
+    // 1. Live scripts from active mod project (highest priority for newly remapped paths)
+    if (Array.isArray(extraScriptTexts) && extraScriptTexts.length) {
+      var extraMap = {};
+      for (var e = 0; e < extraScriptTexts.length; e++) {
+        scanQuotedPaths(extraScriptTexts[e], extraMap);
+      }
+      Object.keys(extraMap).forEach(function (k) { pushPath(extraMap[k]); });
+    }
+    // 2. Live MEMFS files and /mod_files/ overrides
+    for (var i = 0; i < state.files.length; i++) {
+      pushPath(state.files[i].rel);
+    }
+    // 3. Paths referenced dynamically inside MEMFS scripts/
+    var refs = getScriptRefPaths();
+    for (var r = 0; r < refs.length; r++) {
+      pushPath(refs[r]);
+    }
+    return out;
   }
 
   function writeBytes(rel, u8) {
@@ -1255,8 +1331,76 @@
     var rel = rec.rel;
     var ext = extOf(rel);
     var u8 = rec.bytes || new Uint8Array(0);
-    var magic = detectMagicLabel(u8, ext);
     var st = getStatsFor(rel);
+
+    if (window.AzCustomEditors) {
+      var pickReplace = function () {
+        var inp = document.createElement("input");
+        inp.type = "file";
+        inp.addEventListener("change", function () {
+          var f = inp.files && inp.files[0];
+          if (!f) return;
+          if (f.size > MAX_UPLOAD_BYTES) {
+            notify(T("Файл слишком большой", "File too large"), formatBytes(f.size), "err");
+            return;
+          }
+          f.arrayBuffer().then(function (ab) {
+            writeBytes(rel, new Uint8Array(ab));
+            notify(T("Заменено в MEMFS", "Replaced in MEMFS"), rel + " (" + formatBytes(ab.byteLength) + ")", "ok");
+            if (opts.onReload) opts.onReload();
+          });
+        });
+        inp.click();
+      };
+      var customCtx = {
+        source: "memfs",
+        path: rel,
+        ext: ext,
+        bytes: u8,
+        edited: !!rec.edited,
+        isMod: !!rec.isMod,
+        hasOriginal: !!rec.hasOriginal,
+        hasProject: !!opts.hasProject,
+        ioStats: st,
+        onSaveBytes: function (nextBytes) {
+          writeBytes(rel, nextBytes);
+          if (opts.onSaved) opts.onSaved();
+        },
+        onReload: function () { if (opts.onReload) opts.onReload(); },
+        onCopyToResmod: function () { if (typeof state.onCopyToResmod === "function") state.onCopyToResmod(rel); },
+        onReplace: pickReplace,
+        onRevert: function () {
+          var r = revertFile(rel);
+          if (r.ok) {
+            notify(T("Файл откачен", "File reverted"), rel, "info");
+            if (!r.deleted && opts.onReload) opts.onReload();
+          }
+        },
+        onDownload: function (outBytes, filename) {
+          if (outBytes instanceof Uint8Array) {
+            var url = URL.createObjectURL(new Blob([outBytes], { type: "application/octet-stream" }));
+            var a = document.createElement("a");
+            a.href = url;
+            a.download = filename || (rel.split("/").pop() || "file.bin");
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(function () { try { URL.revokeObjectURL(url); } catch (_) {} }, 1500);
+          } else {
+            downloadFile(rel);
+          }
+        },
+        onDirtyChange: opts.onDirtyChange || null,
+        notify: notify,
+        buildHexDumpHtml: buildHexDumpHtml,
+        formatBytes: formatBytes
+      };
+      if (window.AzCustomEditors.mount(box, customCtx)) {
+        return "";
+      }
+    }
+
+    var magic = detectMagicLabel(u8, ext);
     var blobUrl = "";
     var mediaHtml = "";
 
@@ -1272,7 +1416,6 @@
       mediaHtml = '<div class="ide-bin-media"><audio controls src="' + blobUrl + '"></audio></div>';
     }
 
-    var isGameFmt = (ext === ".sav" || ext === ".dat" || ext === ".mmd" || ext === ".azm" || ext === ".room");
     var flagsHtml = '<span class="gfs-pill is-memfs">MEMFS</span>' +
       '<span class="gfs-pill">' + escHtml(magic) + "</span>" +
       (rec.edited ? '<span class="gfs-pill is-edit">' + escHtml(T("ИЗМЕНЁН", "EDITED")) + "</span>" : "") +
@@ -1292,7 +1435,6 @@
         '<div class="gfs-hex-head">' +
           '<span>' + escHtml(T("Hex-превью (первые " + Math.min(u8.length, HEX_PREVIEW_BYTES) + " из " + u8.length + " Б)",
                               "Hex preview (first " + Math.min(u8.length, HEX_PREVIEW_BYTES) + " of " + u8.length + " B)")) + "</span>" +
-          (isGameFmt ? ('<span class="gfs-hex-note">' + escHtml(T("Редактор формата " + ext + " — следующий шаг", "Structured " + ext + " viewer coming next")) + "</span>") : "") +
         "</div>" +
         '<div class="gfs-hex-body">' + buildHexDumpHtml(u8, HEX_PREVIEW_BYTES) + "</div>" +
       "</div>";
@@ -1456,7 +1598,21 @@
         arr.forEach(function (f) {
           chain = chain.then(function () {
             if (f.size > MAX_UPLOAD_BYTES) return;
-            var rel = relOf("/" + (f.name || "file.bin"));
+            var rawRel = f.webkitRelativePath ? f.webkitRelativePath.replace(/\\/g, "/") : "";
+            var rel = "";
+            if (rawRel && rawRel.indexOf("/") !== -1) {
+              rel = relOf("/" + rawRel);
+            } else {
+              var hits = resolvePathsByName(f.name || "file.bin");
+              if (hits.length === 1) {
+                rel = hits[0];
+              } else if (state.selectedRel && state.selectedRel.indexOf("/") !== -1) {
+                var selDir = state.selectedRel.slice(0, state.selectedRel.lastIndexOf("/"));
+                rel = relOf("/" + selDir + "/" + (f.name || "file.bin"));
+              } else {
+                rel = relOf("/" + (f.name || "file.bin"));
+              }
+            }
             return f.arrayBuffer().then(function (ab) {
               if (writeBytes(rel, new Uint8Array(ab))) lastRel = rel;
             });
@@ -1525,6 +1681,8 @@
     isModOverridden: isModOverridden,
     getStatsFor: getStatsFor,
     setSelected: function (rel) { state.selectedRel = rel ? relOf("/" + rel) : ""; },
+    getSelected: function () { return state.selectedRel || ""; },
+    resolvePathsByName: resolvePathsByName,
     revealAndOpen: revealAndOpen,
     renderBinaryInspector: renderBinaryInspector,
     getEventCount: function () { return state.events.length; },
@@ -1536,6 +1694,7 @@
       decodeBytesToText: decodeBytesToText,
       encodeTextToBytes: encodeTextToBytes,
       detectMagicLabel: detectMagicLabel,
+      buildHexDumpHtml: buildHexDumpHtml,
       isLikelyBinary: isLikelyBinary
     }
   };

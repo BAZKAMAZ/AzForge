@@ -558,6 +558,51 @@
     }
   }
 
+  function activeScopePrefix() {
+    if (!FS() || typeof FS().getCompileScope !== "function") return "";
+    var refTab = isGameTab(state.activeTab) ? "" : state.activeTab;
+    return FS().getCompileScope(refTab).prefix || "";
+  }
+
+  function activeResmodPrefix() {
+    return activeScopePrefix() + "resmod/";
+  }
+
+  function syncResmodToLiveMemfs() {
+    if (!FS() || !window.Module || !window.Module.FS) return;
+    var pref = activeScopePrefix();
+    var fn = function () { FS().mountResmodToMemfs(window.Module.FS, pref); };
+    if (GFS()) {
+      GFS().runMuted(fn);
+      GFS().refreshTree();
+    } else {
+      fn();
+    }
+  }
+
+  function expandAncestors(filePath) {
+    var parts = String(filePath || "").split("/");
+    var acc = "";
+    for (var i = 0; i < parts.length - 1; i++) {
+      acc = acc ? (acc + "/" + parts[i]) : parts[i];
+      delete state.collapsedDirs[acc];
+    }
+  }
+
+  function collectProjectScriptTexts() {
+    var out = [];
+    if (!FS()) return out;
+    FS().listFiles().forEach(function (f) {
+      if (!f || f.kind !== "text") return;
+      var low = f.path.toLowerCase();
+      if (!low.endsWith(".txt") && !low.endsWith(".mis")) return;
+      if (low.indexOf("scripts/") === -1 && !low.endsWith(".mis")) return;
+      var rec = FS().getFile(f.path);
+      if (rec && typeof rec.content === "string") out.push(rec.content);
+    });
+    return out;
+  }
+
   function copyGameFileToResmod(rel) {
     if (!GFS() || !FS()) return;
     var ap = FS().getActiveProject();
@@ -575,18 +620,17 @@
       notify(T("Файл не найден", "File not found"), rel, "err");
       return;
     }
-    var dstPath = "resmod/" + rec.rel;
+    var resPrefix = activeResmodPrefix();
+    var dstPath = resPrefix + rec.rel;
     var payload = rec.kind === "text" ? rec.text : rec.bytes.slice().buffer;
     FS().writeFile(dstPath, payload, rec.kind, ap.id).then(function (saved) {
       if (!saved) return;
-      if (window.Module && window.Module.FS) {
-        GFS().runMuted(function () { FS().mountResmodToMemfs(window.Module.FS); });
-      }
-      GFS().refreshTree();
+      expandAncestors(dstPath);
+      syncResmodToLiveMemfs();
       renderExplorer();
       updateGameFsBar();
       if (state.activeTab === id && rec.kind === "binary") activateTab(id);
-      notify(T("Скопировано в resmod/", "Copied to resmod/"), dstPath + " → /mod_files/", "ok");
+      notify(T("Скопировано в resmod/", "Copied to resmod/"), dstPath + " → /mod_files/" + rec.rel.toLowerCase(), "ok");
     }).catch(function (err) {
       notify(T("Ошибка копирования", "Copy failed"), err && err.message ? err.message : String(err), "err");
     });
@@ -776,10 +820,31 @@
 
   /* ---------- Binary Asset Preview ---------- */
   function revokePreviewBlob() {
+    var box = $("#ideBinaryView");
+    if (box && window.AzCustomEditors) {
+      window.AzCustomEditors.unmount(box);
+    }
     if (state.previewBlobUrl) {
       try { URL.revokeObjectURL(state.previewBlobUrl); } catch (e) {}
       state.previewBlobUrl = "";
     }
+  }
+
+  function setBinaryTabDirty(tabId, dirty) {
+    if (dirty) state.dirtyFiles[tabId] = true;
+    else delete state.dirtyFiles[tabId];
+    renderTabs();
+  }
+
+  function downloadUint8(u8, filename) {
+    var url = URL.createObjectURL(new Blob([u8], { type: "application/octet-stream" }));
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = filename || "file.bin";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function () { try { URL.revokeObjectURL(url); } catch (_) {} }, 1500);
   }
 
   function renderBinaryPreview(rec) {
@@ -789,9 +854,59 @@
     var ext = FS().extOf(rec.path);
     var isResmod = rec.path.toLowerCase().indexOf("resmod/") === 0;
     var mountPath = isResmod ? ("/mod_files/" + rec.path.slice(7).toLowerCase()) : T("не монтируется (помести в resmod/)", "not mounted (place under resmod/)");
-    var mediaHtml = "";
-
     var buf = rec.content instanceof ArrayBuffer ? rec.content : new ArrayBuffer(0);
+
+    if (window.AzCustomEditors) {
+      var projId = FS().getActiveProject() ? FS().getActiveProject().id : null;
+      var mounted = window.AzCustomEditors.mount(box, {
+        source: "project",
+        path: rec.path,
+        ext: ext,
+        bytes: new Uint8Array(buf.slice(0)),
+        edited: false,
+        isMod: isResmod,
+        hasOriginal: false,
+        hasProject: true,
+        ioStats: null,
+        mountPath: mountPath,
+        onSaveBytes: function (nextBytes) {
+          return FS().writeFile(rec.path, nextBytes, "binary", projId).then(function () {
+            if (isResmod) syncResmodToLiveMemfs();
+            renderExplorer();
+            updateStatusBar();
+          });
+        },
+        onReload: function () { activateTab(rec.path); },
+        onReplace: function () {
+          var inp = document.createElement("input");
+          inp.type = "file";
+          inp.addEventListener("change", function () {
+            var f = inp.files && inp.files[0];
+            if (!f) return;
+            f.arrayBuffer().then(function (ab) {
+              return FS().writeFile(rec.path, new Uint8Array(ab), "binary", projId).then(function () {
+                if (isResmod) syncResmodToLiveMemfs();
+                if (window.AzToast) window.AzToast(T("Файл заменён", "File replaced"), rec.path, "ok");
+                activateTab(rec.path);
+              });
+            }).catch(function (err) {
+              if (window.AzToast) window.AzToast(T("Ошибка", "Error"), String((err && err.message) || err), "err");
+            });
+          });
+          inp.click();
+        },
+        onDownload: function (u8, filename) {
+          downloadUint8(u8 instanceof Uint8Array ? u8 : new Uint8Array(buf), filename || (rec.path.split("/").pop() || "file.bin"));
+        },
+        onDelete: function () { deleteEntry(rec.path); },
+        onDirtyChange: function (dirty) { setBinaryTabDirty(rec.path, dirty); },
+        notify: function (title, msg, kind) { if (window.AzToast) window.AzToast(title, msg, kind); },
+        formatBytes: function (n) { return FS().formatBytes(n); }
+      });
+      if (mounted) return;
+    }
+
+    var mediaHtml = "";
     if (ext === ".png" || ext === ".jpg" || ext === ".jpeg" || ext === ".bmp" || ext === ".webp" || ext === ".gif") {
       var mime = ext === ".jpg" || ext === ".jpeg" ? "image/jpeg" : ("image/" + ext.slice(1));
       state.previewBlobUrl = URL.createObjectURL(new Blob([buf], { type: mime }));
@@ -1205,27 +1320,62 @@
       notify(T("Нет открытого проекта", "No active project"), T("Сначала создай проект (+) или импортируй .zip / .azlink.", "Create a project (+) or import .zip / .azlink first."), "info");
       return;
     }
+    var resPref = activeResmodPrefix();
+    var resDirNoSlash = resPref.replace(/\/+$/, "");
     var base = state.selectedDir;
-    if (forceResmod && base.toLowerCase().indexOf("resmod") !== 0) {
-      base = "resmod";
+    if (forceResmod && base.toLowerCase().indexOf(resDirNoSlash.toLowerCase()) !== 0) {
+      base = resDirNoSlash;
     }
     var count = 0;
     var skippedBin = 0;
+    var touchedResmod = false;
+    var ambiguousNotes = [];
     var lastOpened = "";
     var dec = new TextDecoder("utf-8", { fatal: false });
     var ownerProjId = FS().getActiveProject() ? FS().getActiveProject().id : "";
+    var scriptTexts = null;
     var chain = Promise.resolve();
-    arr.forEach(function (file) {
+    arr.forEach(function (entry) {
       chain = chain.then(function () {
-        var rel = file.webkitRelativePath ? file.webkitRelativePath.replace(/\\/g, "/") : file.name;
+        var file = entry && entry._file ? entry._file : entry;
+        var rel = (entry && entry._rel)
+          ? String(entry._rel).replace(/\\/g, "/").replace(/^\/+/, "")
+          : (file.webkitRelativePath ? file.webkitRelativePath.replace(/\\/g, "/") : file.name);
         if (FS().isSkippedBinaryExt && FS().isSkippedBinaryExt(rel)) {
           skippedBin++;
           return;
         }
         var isCode = FS().isCompilePath(rel) || rel.toLowerCase() === "mod.json";
         var targetDir = base;
-        if (!targetDir && !isCode) targetDir = "resmod";
-        var dest = targetDir ? (targetDir + "/" + rel) : rel;
+        var baseLow = (targetDir || "").toLowerCase();
+        var atResRoot = !targetDir || baseLow === "resmod" || baseLow === resDirNoSlash.toLowerCase();
+        var hasSubdir = rel.indexOf("/") !== -1;
+
+        var dest;
+        if (!isCode && !hasSubdir && atResRoot && GFS() && typeof GFS().resolvePathsByName === "function") {
+          if (scriptTexts === null) scriptTexts = collectProjectScriptTexts();
+          var matches = GFS().resolvePathsByName(rel, scriptTexts);
+          if (matches.length === 1) {
+            dest = resPref + matches[0];
+          } else if (matches.length > 1) {
+            var activeGameRel = isGameTab(state.activeTab) ? gameRelOf(state.activeTab).toLowerCase() : (GFS().getSelected() || "").toLowerCase();
+            var picked = matches.find(function (m) { return m.toLowerCase() === activeGameRel; });
+            if (picked) {
+              dest = resPref + picked;
+            } else {
+              dest = resPref + rel;
+              ambiguousNotes.push(file.name + " (" + matches.slice(0, 3).join(", ") + (matches.length > 3 ? ", ..." : "") + ")");
+            }
+          } else {
+            dest = (targetDir || resDirNoSlash) + "/" + rel;
+          }
+        } else {
+          if (!targetDir && !isCode) {
+            if (rel.toLowerCase().indexOf("resmod/") === 0) targetDir = activeScopePrefix().replace(/\/+$/, "");
+            else targetDir = resDirNoSlash;
+          }
+          dest = targetDir ? (targetDir + "/" + rel) : rel;
+        }
         var norm = FS().normalizePath(dest);
         if (!norm) {
           notify(T("Пропущен файл", "Skipped file"), file.name, "err");
@@ -1243,6 +1393,10 @@
             if (!saved) return;
             count++;
             lastOpened = norm;
+            expandAncestors(norm);
+            if (norm.toLowerCase().indexOf("resmod/") === 0 || norm.toLowerCase().indexOf("/resmod/") !== -1) {
+              touchedResmod = true;
+            }
             if (state.models[norm] && kind === "text") {
               state.models[norm].setValue(String(payload || ""));
             }
@@ -1255,17 +1409,27 @@
     });
     chain.then(function () {
       if (count > 0) {
+        if (touchedResmod) syncResmodToLiveMemfs();
         renderExplorer();
         renderProjectSelect();
         updateWelcomeInfo();
         if (lastOpened && count === 1) activateTab(lastOpened);
-        var detail = (base ? (base + "/") : "") +
-          (skippedBin > 0 ? T((base ? " · " : "") + "пропущено бинарников: " + skippedBin, (base ? " · " : "") + "skipped binaries: " + skippedBin) : "");
+        var detail = (count === 1 && lastOpened)
+          ? lastOpened
+          : ((base ? (base + "/") : "") +
+              (skippedBin > 0 ? T((base ? " · " : "") + "пропущено бинарников: " + skippedBin, (base ? " · " : "") + "skipped binaries: " + skippedBin) : ""));
         notify(
           T("Файлы добавлены: " + count, "Uploaded " + count + (count === 1 ? " file" : " files")),
           detail,
           "ok"
         );
+        if (ambiguousNotes.length) {
+          notify(
+            T("Несколько совпадений пути в игре", "Multiple matching paths in game"),
+            T("Помещено в корень resmod/, выбери папку вручную: ", "Placed in resmod/ root, move to target folder: ") + ambiguousNotes.slice(0, 2).join("; "),
+            "info"
+          );
+        }
       } else if (skippedBin > 0) {
         notify(
           T("Бинарные файлы пропущены: " + skippedBin, "Skipped binary files: " + skippedBin),
@@ -1853,7 +2017,13 @@
         if (box) {
           state.previewBlobUrl = GFS().renderBinaryInspector(box, gRec, {
             hasProject: !!(FS() && FS().getActiveProject()),
-            onReload: function () { activateTab(tabId); }
+            onReload: function () { activateTab(tabId); },
+            onSaved: function () {
+              renderTabs();
+              if (state.sidebarOpen && state.sidebarMode === "gamefs" && GFS()) GFS().renderTree();
+              updateStatusBar();
+            },
+            onDirtyChange: function (dirty) { setBinaryTabDirty(tabId, dirty); }
           }) || "";
         }
       } else {
@@ -2419,6 +2589,10 @@
     updateStatusBar();
     if (refreshSplitterTitlesFn) refreshSplitterTitlesFn();
     if (GFS()) GFS().applyI18n();
+    var binBox = $("#ideBinaryView");
+    if (binBox && !binBox.classList.contains("hidden") && window.AzCustomEditors && window.AzCustomEditors.isMounted(binBox)) {
+      window.AzCustomEditors.applyI18n(binBox);
+    }
     updateGameFsBar();
     if (window.AzRefreshStatusI18n) window.AzRefreshStatusI18n();
   }
@@ -2565,8 +2739,51 @@
       sb.addEventListener("drop", function (e) {
         e.preventDefault();
         sb.classList.remove("drag-over");
-        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
-          handleUploadedFiles(e.dataTransfer.files, false);
+        var dt = e.dataTransfer;
+        if (!dt) return;
+        var items = dt.items;
+        if (items && items.length && typeof items[0].webkitGetAsEntry === "function") {
+          var entries = [];
+          var hasDir = false;
+          for (var i = 0; i < items.length; i++) {
+            var ent = items[i].webkitGetAsEntry();
+            if (ent) {
+              entries.push(ent);
+              if (ent.isDirectory) hasDir = true;
+            }
+          }
+          if (hasDir) {
+            var collected = [];
+            function walkEntry(entry, prefix) {
+              return new Promise(function (resolve) {
+                if (entry.isFile) {
+                  entry.file(function (f) {
+                    collected.push({ _file: f, _rel: prefix ? (prefix + "/" + f.name) : f.name });
+                    resolve();
+                  }, function () { resolve(); });
+                } else if (entry.isDirectory) {
+                  var reader = entry.createReader();
+                  var nextPref = prefix ? (prefix + "/" + entry.name) : entry.name;
+                  function readBatch() {
+                    reader.readEntries(function (batch) {
+                      if (!batch || !batch.length) { resolve(); return; }
+                      Promise.all(batch.map(function (ch) { return walkEntry(ch, nextPref); })).then(readBatch);
+                    }, function () { resolve(); });
+                  }
+                  readBatch();
+                } else {
+                  resolve();
+                }
+              });
+            }
+            Promise.all(entries.map(function (en) { return walkEntry(en, ""); })).then(function () {
+              if (collected.length) handleUploadedFiles(collected, false);
+            });
+            return;
+          }
+        }
+        if (dt.files && dt.files.length) {
+          handleUploadedFiles(dt.files, false);
         }
       });
     }
