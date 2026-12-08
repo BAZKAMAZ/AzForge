@@ -402,6 +402,20 @@
     }
   }
 
+  function notifyTextUpdate(box, text) {
+    var entry = findEntry(box);
+    if (entry && entry.handle && typeof entry.handle.onTextUpdate === "function") {
+      try { entry.handle.onTextUpdate(text); } catch (_) {}
+    }
+  }
+
+  function notifyDirtyChange(box, dirty) {
+    var entry = findEntry(box);
+    if (entry && entry.handle && typeof entry.handle.onDirtyChange === "function") {
+      try { entry.handle.onDirtyChange(!!dirty); } catch (_) {}
+    }
+  }
+
   function isMounted(box) {
     return !!findEntry(box);
   }
@@ -430,6 +444,8 @@
     applyI18n: applyI18n,
     applyI18nAll: applyI18nAll,
     notifyVisibility: notifyVisibility,
+    notifyTextUpdate: notifyTextUpdate,
+    notifyDirtyChange: notifyDirtyChange,
     isMounted: isMounted,
     isActiveBox: isActiveBox,
     getActiveMeta: getActiveMeta,

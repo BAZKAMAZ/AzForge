@@ -38,7 +38,10 @@
     selectedDir: "",      // target directory for New File / New Folder / Upload
     collapsedDirs: {},    // dirPath -> true
     dirtyFiles: {},       // path -> true
-    binPanes: {},         // tabId -> { el, blobUrl }
+    binPanes: {},         // tabId -> { el, blobUrl, isTextCustom?, syncedVersion? }
+    textViewModes: {},    // tabId -> "custom" | "code"
+    textVersions: {},     // tabId -> number
+    pendingText: {},      // tabId -> string (edited in visual mode before Monaco model exists)
     clangDiags: [],
     manifestDiags: [],
     bottomTab: "console", // "console" | "problems" | "io"
@@ -320,6 +323,42 @@
     return (rec && rec.kind === "text") ? String(rec.content || "") : null;
   }
 
+  function getLiveTextForTab(tabId) {
+    if (!tabId || tabId === "welcome") return null;
+    if (state.models[tabId]) return state.models[tabId].getValue();
+    if (Object.prototype.hasOwnProperty.call(state.pendingText, tabId)) return state.pendingText[tabId];
+    return getSavedTextForTab(tabId);
+  }
+
+  function notifyTextPaneDirty(tabId) {
+    var pane = state.binPanes[tabId];
+    if (pane && pane.isTextCustom && pane.el && window.AzCustomEditors && typeof window.AzCustomEditors.notifyDirtyChange === "function") {
+      window.AzCustomEditors.notifyDirtyChange(pane.el, !!state.dirtyFiles[tabId]);
+    }
+  }
+
+  function setLiveTextForTab(tabId, newText, fromVisual) {
+    if (!tabId || tabId === "welcome") return;
+    var val = String(newText == null ? "" : newText);
+    state.textVersions[tabId] = (state.textVersions[tabId] || 0) + 1;
+    if (state.models[tabId]) {
+      if (state.models[tabId].getValue() !== val) {
+        state.suppressModelSave = true;
+        try { state.models[tabId].setValue(val); } finally { state.suppressModelSave = false; }
+      }
+      delete state.pendingText[tabId];
+    } else {
+      state.pendingText[tabId] = val;
+    }
+    var ta = $("#codeEditor");
+    if (ta && state.activeTab === tabId) ta.value = val;
+    if (fromVisual && state.binPanes[tabId] && state.binPanes[tabId].isTextCustom) {
+      state.binPanes[tabId].syncedVersion = state.textVersions[tabId];
+    }
+    markTextDirty(tabId, val);
+    notifyTextPaneDirty(tabId);
+  }
+
   function markTextDirty(path, content) {
     if (!path || path === "welcome") return;
     var saved = getSavedTextForTab(path);
@@ -331,6 +370,7 @@
     if (wasDirty !== changed) {
       renderTabs();
       updateGameFsBar();
+      notifyTextPaneDirty(path);
     }
   }
 
@@ -339,6 +379,8 @@
     var val = null;
     if (state.models[tabId]) {
       val = state.models[tabId].getValue();
+    } else if (Object.prototype.hasOwnProperty.call(state.pendingText, tabId)) {
+      val = state.pendingText[tabId];
     } else if (state.activeTab === tabId) {
       var ta = $("#codeEditor");
       if (ta && !ta.readOnly) val = ta.value;
@@ -349,9 +391,11 @@
       if (!GFS()) return Promise.resolve(false);
       var gRel = gameRelOf(tabId);
       GFS().writeText(gRel, val);
+      delete state.pendingText[tabId];
       delete state.dirtyFiles[tabId];
       renderTabs();
       updateGameFsBar();
+      notifyTextPaneDirty(tabId);
       if (state.sidebarOpen && state.sidebarMode === "gamefs") GFS().renderTree();
       if (showToast) notify(T("Сохранено в MEMFS", "Saved to MEMFS"), "/" + gRel, "ok");
       return Promise.resolve(true);
@@ -362,11 +406,13 @@
     var ownerProjId = apObj ? apObj.id : "";
     return FS().writeFile(tabId, val, "text", ownerProjId).then(function (saved) {
       if (!saved) return false;
+      delete state.pendingText[tabId];
       delete state.dirtyFiles[tabId];
       if (tabId === "mod.json") revalidateManifest(val);
       renderTabs();
       renderProjectSelect();
       updateWelcomeInfo();
+      notifyTextPaneDirty(tabId);
       if (showToast) notify(T("Сохранено", "Saved"), tabId, "ok");
       return true;
     }).catch(function () { return false; });
@@ -376,7 +422,7 @@
     var dirtyPaths = Object.keys(state.dirtyFiles);
     var targets = [];
     dirtyPaths.forEach(function (p) {
-      if (state.models[p] || (p === state.activeTab && $("#codeEditor") && !$("#codeEditor").readOnly)) {
+      if (state.models[p] || Object.prototype.hasOwnProperty.call(state.pendingText, p) || (p === state.activeTab && $("#codeEditor") && !$("#codeEditor").readOnly)) {
         targets.push(p);
       }
     });
@@ -413,10 +459,15 @@
     });
     state.models = {};
     state.dirtyFiles = {};
+    state.pendingText = {};
+    state.textVersions = {};
+    state.textViewModes = {};
   }
 
   function disposeModel(path) {
     delete state.dirtyFiles[path];
+    delete state.pendingText[path];
+    delete state.textVersions[path];
     if (state.modelSubs[path]) {
       try { state.modelSubs[path].dispose(); } catch (e) {}
       delete state.modelSubs[path];
@@ -450,6 +501,10 @@
       contentStr = String(rec.content || "");
       uriStr = "file:///" + encodeURI(path);
     }
+    if (Object.prototype.hasOwnProperty.call(state.pendingText, path)) {
+      contentStr = String(state.pendingText[path] || "");
+      delete state.pendingText[path];
+    }
     var uri = state.monaco.Uri.parse(uriStr);
     var existing = state.monaco.editor.getModel(uri);
     if (existing) {
@@ -460,6 +515,7 @@
     state.modelSubs[path] = model.onDidChangeContent(function () {
       if (state.suppressModelSave) return;
       var val = model.getValue();
+      state.textVersions[path] = (state.textVersions[path] || 0) + 1;
       var ta = $("#codeEditor");
       if (ta && state.activeTab === path) ta.value = val;
       markTextDirty(path, val);
@@ -545,8 +601,16 @@
     if (fresh.kind === "text" && state.models[id]) {
       state.suppressModelSave = true;
       try { state.models[id].setValue(fresh.text); } finally { state.suppressModelSave = false; }
+      delete state.pendingText[id];
+      state.textVersions[id] = (state.textVersions[id] || 0) + 1;
       var ta = $("#codeEditor");
       if (ta && state.activeTab === id) ta.value = fresh.text;
+      var existingPane = state.binPanes[id];
+      if (existingPane && existingPane.isTextCustom && existingPane.el && window.AzCustomEditors) {
+        window.AzCustomEditors.notifyTextUpdate(existingPane.el, fresh.text);
+        existingPane.syncedVersion = state.textVersions[id];
+        notifyTextPaneDirty(id);
+      }
       updateGameFsBar();
       renderTabs();
       updateStatusBar();
@@ -610,9 +674,13 @@
       return;
     }
     var id = gameTabId(rel);
-    if (state.models[id]) {
-      GFS().writeText(rel, state.models[id].getValue());
+    var live = state.models[id] ? state.models[id].getValue()
+      : (Object.prototype.hasOwnProperty.call(state.pendingText, id) ? state.pendingText[id] : null);
+    if (live !== null) {
+      GFS().writeText(rel, live);
+      delete state.pendingText[id];
       delete state.dirtyFiles[id];
+      notifyTextPaneDirty(id);
     }
     var rec = GFS().readFile(rel);
     if (!rec) {
@@ -844,7 +912,7 @@
       try { pane.el.parentNode.removeChild(pane.el); } catch (e) {}
     }
     delete state.binPanes[tabId];
-    delete state.dirtyFiles[tabId];
+    if (!pane.isTextCustom) delete state.dirtyFiles[tabId];
   }
 
   function disposeAllBinaryPanes() {
@@ -2071,6 +2139,118 @@
     return window.AzCustomEditors.detectTextKind(path, txt);
   }
 
+  function findTextCustomEditor(tabId, text) {
+    if (!tabId || tabId === "welcome" || !window.AzCustomEditors || typeof window.AzCustomEditors.find !== "function") {
+      return null;
+    }
+    var rawPath = isGameTab(tabId) ? gameRelOf(tabId) : tabId;
+    var ext = FS() ? FS().extOf(rawPath) : "";
+    if (ext !== ".txt" && ext !== ".cfg" && ext !== ".ini" && ext !== ".scr" && ext !== ".script") {
+      return null;
+    }
+    var tk = (typeof window.AzCustomEditors.detectTextKind === "function")
+      ? window.AzCustomEditors.detectTextKind(rawPath, text)
+      : null;
+    var ed = window.AzCustomEditors.find({
+      kind: "text",
+      source: isGameTab(tabId) ? "memfs" : "project",
+      path: rawPath,
+      rel: rawPath,
+      name: baseName(rawPath),
+      text: text,
+      textKind: tk
+    });
+    return ed ? { editor: ed, textKind: tk } : null;
+  }
+
+  function downloadTextFile(filename, content) {
+    var blob = new Blob([String(content == null ? "" : content)], { type: "text/plain;charset=utf-8" });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = baseName(filename) || "script.txt";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function () { try { URL.revokeObjectURL(url); } catch (_) {} }, 1500);
+  }
+
+  function openRelativeAsset(relPath) {
+    var clean = String(relPath || "").replace(/\\/g, "/").replace(/^\/+/, "");
+    if (!clean) return;
+    if (FS() && FS().getActiveProject()) {
+      var resPref = activeResmodPrefix();
+      var candidates = [resPref + clean, resPref + clean.toLowerCase(), clean];
+      for (var i = 0; i < candidates.length; i++) {
+        if (FS().getFile(candidates[i])) {
+          activateTab(candidates[i]);
+          return;
+        }
+      }
+      var files = FS().listFiles();
+      var wantLow = clean.toLowerCase();
+      for (var j = 0; j < files.length; j++) {
+        var fp = String(files[j].path || "");
+        var low = fp.toLowerCase();
+        if (low === wantLow || low.endsWith("/" + wantLow)) {
+          activateTab(fp);
+          return;
+        }
+      }
+    }
+    if (GFS() && GFS().exists(clean)) {
+      openGameFile(clean);
+      return;
+    }
+    if (GFS() && GFS().exists(clean.toLowerCase())) {
+      openGameFile(clean.toLowerCase());
+      return;
+    }
+    notify(T("Ресурс не найден", "Asset not found"), clean, "warn");
+  }
+
+  function switchTextTabViewMode(tabId, mode, jumpLine) {
+    if (!tabId || tabId === "welcome") return;
+    state.textViewModes[tabId] = (mode === "code") ? "code" : "custom";
+    activateTab(tabId);
+    if (mode === "code" && jumpLine > 0) {
+      ensureMonaco().then(function () {
+        if (state.activeTab !== tabId || !state.editor || !state.models[tabId]) return;
+        var ln = Math.max(1, parseInt(jumpLine, 10) || 1);
+        requestAnimationFrame(function () {
+          if (state.activeTab !== tabId || !state.editor || !state.models[tabId]) return;
+          syncMinimapAndLayout();
+          state.editor.setPosition({ lineNumber: ln, column: 1 });
+          state.editor.revealLineInCenter(ln);
+          state.editor.focus();
+        });
+      });
+    }
+  }
+
+  function updateTextCustomBar(matchInfo, isCustomActive) {
+    var bar = $("#ideTextCustomBar");
+    if (!bar) return;
+    if (!matchInfo || isCustomActive) {
+      bar.classList.add("hidden");
+      return;
+    }
+    bar.classList.remove("hidden");
+    var badge = $("#tceBarBadge");
+    if (badge) badge.textContent = (matchInfo.textKind && matchInfo.textKind.badge) || "VISUAL";
+    var lbl = $("#tceBarLabel");
+    if (lbl) {
+      var ed = matchInfo.editor;
+      var edName = T(ed.labelRu || ed.labelEn || "Визуальный редактор", ed.labelEn || ed.labelRu || "Visual editor");
+      lbl.textContent = edName + " · " + T("режим кода", "code mode");
+    }
+    var btn = $("#btnTceBarVisual");
+    if (btn) {
+      btn.textContent = T("Визуальный редактор", "Visual editor");
+      btn.title = T("Переключиться в визуальный редактор", "Switch to visual editor");
+    }
+  }
+
   function activateTab(tabId, opts) {
     opts = opts || {};
     var forceReload = !!opts.forceReload;
@@ -2097,23 +2277,87 @@
     var rec = (!isWelcome && !isGT && FS()) ? FS().getFile(tabId) : null;
     var isBin = isGT ? !!(gRec && gRec.kind === "binary") : !!(rec && rec.kind === "binary");
 
+    var liveText = (!isWelcome && !isBin) ? (getLiveTextForTab(tabId) || "") : "";
+    var textCustomMatch = (!isWelcome && !isBin) ? findTextCustomEditor(tabId, liveText) : null;
+    var isTextCustomActive = !!(textCustomMatch && (state.textViewModes[tabId] || "custom") === "custom");
+    var showCustomHost = isBin || isTextCustomActive;
+
     if (welcomeEl) welcomeEl.classList.toggle("hidden", !isWelcome);
-    if (codeStage) codeStage.classList.toggle("hidden", isWelcome || isBin);
+    if (codeStage) codeStage.classList.toggle("hidden", isWelcome || showCustomHost);
     if (binView) {
-      binView.classList.toggle("hidden", !isBin);
-      binView.classList.toggle("has-bin-panes", isBin);
+      binView.classList.toggle("hidden", !showCustomHost);
+      binView.classList.toggle("has-bin-panes", showCustomHost);
     }
 
-    if (isBin && binView) {
+    if (showCustomHost && binView) {
       var existingPane = state.binPanes[tabId];
-      if (!existingPane || forceReload) {
+      if (!existingPane || forceReload || (!!existingPane.isTextCustom !== isTextCustomActive)) {
         disposeBinaryPane(tabId);
         var paneEl = document.createElement("div");
         paneEl.className = "ide-bin-pane";
         paneEl.setAttribute("data-tab-pane", tabId);
         binView.appendChild(paneEl);
         var blobUrl = "";
-        if (isGT && gRec) {
+        if (isTextCustomActive) {
+          var rawRel = isGT ? gameRelOf(tabId) : tabId;
+          var textMounted = window.AzCustomEditors.mount(paneEl, {
+            kind: "text",
+            source: isGT ? "memfs" : "project",
+            path: rawRel,
+            rel: rawRel,
+            name: baseName(rawRel),
+            text: liveText,
+            textKind: textCustomMatch.textKind,
+            dirty: !!state.dirtyFiles[tabId],
+            hasProject: !!(FS() && FS().getActiveProject()),
+            hasOriginal: !!(isGT && gRec && gRec.hasOriginal),
+            edited: !!(isGT && gRec && gRec.edited),
+            isMod: !!(isGT && gRec && gRec.isMod),
+            encoding: isGT && gRec ? gRec.encoding : "utf-8",
+            getText: function () { return getLiveTextForTab(tabId) || ""; },
+            setText: function (nextTxt) { setLiveTextForTab(tabId, nextTxt, true); },
+            saveText: function () { return saveTextTab(tabId, true); },
+            onReload: function () {
+              if (isGT) {
+                reloadGameTab(rawRel);
+                notify(T("Перечитано из MEMFS", "Reloaded from MEMFS"), "/" + rawRel, "info");
+              } else {
+                disposeModel(tabId);
+                activateTab(tabId, { forceReload: true });
+              }
+            },
+            onRevert: isGT ? function () {
+              if (!GFS()) return;
+              var r = GFS().revertFile(rawRel);
+              if (r && r.ok) notify(T("Файл откачен", "File reverted"), "/" + rawRel, "info");
+            } : null,
+            onCopyToResmod: isGT ? function () { copyGameFileToResmod(rawRel); } : null,
+            onDownload: function () {
+              if (isGT && GFS()) GFS().downloadFile(rawRel);
+              else downloadTextFile(rawRel, getLiveTextForTab(tabId) || "");
+            },
+            onSwitchToCode: function (lineNum) { switchTextTabViewMode(tabId, "code", lineNum); },
+            onOpenAsset: openRelativeAsset,
+            onNotify: notify
+          });
+          if (textMounted) {
+            state.binPanes[tabId] = {
+              el: paneEl,
+              blobUrl: "",
+              isTextCustom: true,
+              syncedVersion: state.textVersions[tabId] || 0
+            };
+          } else {
+            if (paneEl.parentNode) paneEl.parentNode.removeChild(paneEl);
+            isTextCustomActive = false;
+            showCustomHost = false;
+            if (codeStage) codeStage.classList.remove("hidden");
+            if (binView) {
+              binView.classList.add("hidden");
+              binView.classList.remove("has-bin-panes");
+            }
+          }
+        } else if (isGT && gRec) {
           blobUrl = GFS().renderBinaryInspector(paneEl, gRec, {
             hasProject: !!(FS() && FS().getActiveProject()),
             onReload: function () { activateTab(tabId, { forceReload: true }); },
@@ -2124,30 +2368,40 @@
             },
             onDirtyChange: function (dirty) { setBinaryTabDirty(tabId, dirty); }
           }) || "";
+          state.binPanes[tabId] = { el: paneEl, blobUrl: blobUrl, isTextCustom: false };
         } else {
           blobUrl = renderBinaryPreviewInto(paneEl, rec) || "";
+          state.binPanes[tabId] = { el: paneEl, blobUrl: blobUrl, isTextCustom: false };
         }
-        state.binPanes[tabId] = { el: paneEl, blobUrl: blobUrl };
+      } else if (isTextCustomActive && existingPane) {
+        var curVer = state.textVersions[tabId] || 0;
+        if (existingPane.syncedVersion !== curVer && window.AzCustomEditors) {
+          window.AzCustomEditors.notifyTextUpdate(existingPane.el, liveText);
+          existingPane.syncedVersion = curVer;
+        }
+        notifyTextPaneDirty(tabId);
       }
-      hideAllBinaryPanes(tabId);
+      if (showCustomHost) hideAllBinaryPanes(tabId);
+      else hideAllBinaryPanes(null);
     } else {
       hideAllBinaryPanes(null);
     }
 
-    var activeBin = getActiveBinBox();
-    var wantsWide = !!(isBin && activeBin && window.AzCustomEditors && window.AzCustomEditors.wantsFullWidth(activeBin));
+    var activeBin = showCustomHost ? getActiveBinBox() : null;
+    var wantsWide = !!(showCustomHost && activeBin && window.AzCustomEditors && window.AzCustomEditors.wantsFullWidth(activeBin));
     var edPaneEl = $(".pg-editor-pane");
-    if (edPaneEl) edPaneEl.classList.toggle("is-custom-mode", !!(isBin && activeBin && window.AzCustomEditors && window.AzCustomEditors.isMounted(activeBin)));
+    if (edPaneEl) edPaneEl.classList.toggle("is-custom-mode", !!(showCustomHost && activeBin && window.AzCustomEditors && window.AzCustomEditors.isMounted(activeBin)));
     if (setAutoFullWidthFn) setAutoFullWidthFn(wantsWide, tabId);
 
     updateGameFsBar();
+    updateTextCustomBar(textCustomMatch, isTextCustomActive);
     renderTabs();
     renderExplorer();
     if (state.sidebarOpen && state.sidebarMode === "gamefs" && GFS()) GFS().renderTree();
     updateStatusBar();
     persistTabState();
 
-    if (!isWelcome && !isBin) {
+    if (!isWelcome && !showCustomHost) {
       ensureMonaco().then(function (monaco) {
         if (state.activeTab !== tabId) return;
         if (monaco && state.editor) {
@@ -2172,6 +2426,7 @@
     if (idx === -1) return;
     disposeModel(tabId);
     disposeBinaryPane(tabId);
+    delete state.textViewModes[tabId];
     state.openTabs.splice(idx, 1);
     if (!state.openTabs.length) {
       state.openTabs.push("welcome");
@@ -2754,6 +3009,13 @@
       window.AzCustomEditors.applyI18nAll();
     }
     updateGameFsBar();
+    if (state.activeTab && state.activeTab !== "welcome") {
+      var ltI18n = getLiveTextForTab(state.activeTab);
+      if (ltI18n !== null) {
+        var mI18n = findTextCustomEditor(state.activeTab, ltI18n);
+        updateTextCustomBar(mI18n, !!(mI18n && (state.textViewModes[state.activeTab] || "custom") === "custom"));
+      }
+    }
     if (window.AzRefreshStatusI18n) window.AzRefreshStatusI18n();
   }
 
@@ -3059,6 +3321,12 @@
     var bGfsDl = $("#btnGfsBarDownload");
     if (bGfsDl) bGfsDl.addEventListener("click", function () {
       if (isGameTab(state.activeTab) && GFS()) GFS().downloadFile(gameRelOf(state.activeTab));
+    });
+    var bTceVis = $("#btnTceBarVisual");
+    if (bTceVis) bTceVis.addEventListener("click", function () {
+      if (state.activeTab && state.activeTab !== "welcome") {
+        switchTextTabViewMode(state.activeTab, "custom");
+      }
     });
     if (GFS()) {
       GFS().initUi({
