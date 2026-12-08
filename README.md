@@ -106,15 +106,31 @@ Full guides and a searchable API reference (English and Russian) live on the doc
 ## Building from source
 
 > [!IMPORTANT]
-> All native targets must be built for **Win32 (x86)** using **C++20** and the static runtime (`/MT` / `/MTd`). `game.exe` is 32-bit, and static linking ensures players don't need Visual C++ Redistributable.
+> Native runtime targets (`AzForge.dll`, `d3d8.dll`, `AmodPack.exe`, `AzmPack.exe`, `SampleMod.amod`) require **Win32 (x86)**, **C++20**, and the static CRT (`/MT` / `/MTd`). `game.exe` is 32-bit x86; static CRT linkage avoids shipping the Visual C++ Redistributable.
 
-Open `AzForge.slnx` in Visual Studio or run MSBuild from a Developer Command Prompt:
+### Component build matrix
 
-```bat
-msbuild AzForge.slnx /p:Configuration=Release /p:Platform=x86
+| Component | Build system | Toolchain | Direct invocation |
+| --- | --- | --- | --- |
+| Core & SDK (`AzForge.slnx`) | MSBuild | VS Build Tools 17+ (`x86`, C++20, `/MT`) | `msbuild AzForge.slnx /p:Configuration=Release /p:Platform=x86 /m` |
+| `AFModConstructor` | CMake + Ninja | CMake ≥ 3.21, Ninja, MinGW-w64 (GCC ≥ 12), Qt 6 | `cd AFModConstructor && cmake --preset mingw-release && cmake --build --preset mingw-release` |
+| Playground WASM | Python + Emscripten | Python ≥ 3.10, `emsdk` (`em++` ≥ 3.1.50) | `python AzForge-site/playground/recomp/build_recomp.py` |
+| Local mod compiler | Python + Emscripten | Python ≥ 3.10, `emsdk` (`SIDE_MODULE=1`) | `python tools/mod-compiler/server.py` |
+| Windows installer (`installer/`) | .NET / PowerShell | .NET 8+ SDK + Release native/VSIX artifacts | `powershell -ExecutionPolicy Bypass -File installer/build.ps1` |
+
+### Workspace CLI (`AzForgeCTL`)
+
+The repository includes **`AzForgeCTL`** (`AzForgeCTL.bat` on Windows, `./AzForgeCTL` on POSIX) — a zero-dependency Python 3.10+ CLI that maps all components, resolves target dependency graphs, probes local toolchains (`vswhere`, `PATH`, Qt/MinGW, `emsdk`), and isolates child-process environments without touching the global `PATH` or the Windows Registry. Local state and managed toolchains live under `~/.bazkamaz/` (`%USERPROFILE%\.bazkamaz\`).
+
+```sh
+./AzForgeCTL                       # interactive TUI menu (AzForgeCTL.bat on Windows)
+./AzForgeCTL doctor                # probe toolchains, ~/.bazkamaz, game directory, ports, and outputs
+./AzForgeCTL targets               # inspect target dependency graph and backend bindings
+./AzForgeCTL build core --dry-run  # resolve dependencies and print backend commands (--backend cmake supported)
+./AzForgeCTL toolchain list        # inspect system vs ~/.bazkamaz/toolchains/ resolution
 ```
 
-Building produces `d3d8.dll`, `AzForge.dll`, `AmodPack.exe`, `AzmPack.exe`, and `SampleMod.amod`.
+Manifest definitions and backend adapters live under [`tools/AzForgeCTL/`](tools/AzForgeCTL/README.md). Pass `--non-interactive` / `--ci` and `--json` for scripted or CI usage.
 
 <details>
 <summary><strong>Building IDE Extensions (Visual Studio &amp; VS Code)</strong></summary>
@@ -133,15 +149,16 @@ IDE extensions are built separately from the main solution:
 
 | Path | What it is |
 | --- | --- |
+| `AzForgeCTL`, `AzForgeCTL.bat` | Cross-platform entry shims for the workspace CLI (`tools/AzForgeCTL/`) |
 | `D3d8Proxy/` | `d3d8.dll` proxy that boots AzForge and hooks `Direct3DCreate8` |
 | `src/` | Core loader (`AzForge.dll`), hooks, mod host, and subsystem implementations |
 | `AmodPack/` | `AmodPack.exe` CLI for packing, validating, and installing `.amod` containers |
 | `AzmPack/` | `AzmPack.exe` CLI converting OBJ + MTL (+ JSON sidecar) into `.azm` models |
 | `sdk/` | Public C/C++ headers (`include/`), `subsystems.txt`, [`SampleMod/`](sdk/SampleMod/README.md), and `samples/car/` |
 | `plugins/` | Shared mod template ([README](plugins/templates/README.md)), `AzForge.Mod.props`, Visual Studio VSIX (`vs2026/`), and [VS Code extension](plugins/vscode/README.md) |
-| `AzForge-site/` | Project landing page and bilingual (EN / RU) documentation site |
-| `installer/` | Custom standalone WPF installer (`AzForgeSetup.csproj`, `build.ps1`) |
-| `AFModConstructor/` | Visual Qt 6 event-sheet mod constructor |
-| `tools/` | Standalone helpers (`room_grid.py` for inspecting `.room` grids) |
+| `AzForge-site/` | Project landing page, browser Playground (WASM), and bilingual (EN / RU) documentation |
+| `installer/` | Standalone WPF installer (`AzForgeSetup.csproj`, `build.ps1`) |
+| `AFModConstructor/` | Visual Qt 6 event-sheet mod constructor (CMake + Ninja) |
+| `tools/` | [`AzForgeCTL/`](tools/AzForgeCTL/README.md) workspace CLI, `mod-compiler/` (C++ to WASM compiler service), `cf-azforge-releases/`, and `room_grid.py` |
 
 </details>

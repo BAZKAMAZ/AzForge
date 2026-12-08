@@ -1,0 +1,461 @@
+{
+  "schemaVersion": 1,
+  "toolchains": {
+    "python": {
+      "name": "Python 3",
+      "description": "Runtime for AzForgeCTL, build scripts, and local web servers",
+      "descriptionRu": "Интерпретатор для AzForgeCTL, скриптов сборки и локального сервера",
+      "platforms": ["windows", "linux", "macos"],
+      "minVersion": "3.10.0",
+      "recommendedVersion": "3.12.9",
+      "executables": {
+        "windows": ["python.exe"],
+        "linux": ["python3", "python"],
+        "macos": ["python3", "python"]
+      },
+      "versionArgs": ["--version"],
+      "versionRegex": "Python\\s+(\\d+\\.\\d+\\.\\d+)",
+      "envVars": ["AZFORGE_PYTHON"],
+      "searchPaths": {
+        "windows": [
+          "%LOCALAPPDATA%/Programs/Python/Python312/python.exe",
+          "%LOCALAPPDATA%/Programs/Python/Python311/python.exe",
+          "%LOCALAPPDATA%/Programs/Python/Python310/python.exe"
+        ],
+        "linux": ["/usr/bin/python3", "/usr/local/bin/python3"],
+        "macos": ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"]
+      },
+      "managedSubdir": "python",
+      "managedBinRel": {
+        "windows": ".",
+        "linux": "bin",
+        "macos": "bin"
+      },
+      "download": {
+        "windows": {
+          "url": "https://www.python.org/ftp/python/3.12.9/python-3.12.9-embed-amd64.zip",
+          "archiveType": "zip",
+          "sizeMB": 11,
+          "sha256": ""
+        },
+        "linux": {
+          "url": "",
+          "archiveType": "tar.gz",
+          "sizeMB": 30,
+          "sha256": ""
+        },
+        "macos": {
+          "url": "",
+          "archiveType": "tar.gz",
+          "sizeMB": 30,
+          "sha256": ""
+        }
+      }
+    },
+    "cmake": {
+      "name": "CMake",
+      "description": "Cross-platform build system generator",
+      "descriptionRu": "Кроссплатформенная система генерации сборок",
+      "platforms": ["windows", "linux", "macos"],
+      "minVersion": "3.21.0",
+      "recommendedVersion": "3.31.6",
+      "executables": {
+        "windows": ["cmake.exe"],
+        "linux": ["cmake"],
+        "macos": ["cmake"]
+      },
+      "versionArgs": ["--version"],
+      "versionRegex": "cmake version\\s+(\\d+\\.\\d+\\.\\d+)",
+      "envVars": ["CMAKE_ROOT"],
+      "searchPaths": {
+        "windows": [
+          "C:/Program Files/CMake/bin/cmake.exe",
+          "C:/Qt/Tools/CMake_64/bin/cmake.exe"
+        ],
+        "linux": ["/usr/bin/cmake", "/usr/local/bin/cmake"],
+        "macos": ["/opt/homebrew/bin/cmake", "/usr/local/bin/cmake"]
+      },
+      "managedSubdir": "cmake",
+      "managedBinRel": {
+        "windows": "bin",
+        "linux": "bin",
+        "macos": "CMake.app/Contents/bin"
+      },
+      "download": {
+        "windows": {
+          "url": "https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-windows-x86_64.zip",
+          "archiveType": "zip",
+          "sizeMB": 44,
+          "sha256": ""
+        },
+        "linux": {
+          "url": "https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-linux-x86_64.tar.gz",
+          "archiveType": "tar.gz",
+          "sizeMB": 55,
+          "sha256": ""
+        },
+        "macos": {
+          "url": "https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-macos-universal.tar.gz",
+          "archiveType": "tar.gz",
+          "sizeMB": 78,
+          "sha256": ""
+        }
+      }
+    },
+    "ninja": {
+      "name": "Ninja",
+      "description": "Fast build backend for CMake presets",
+      "descriptionRu": "Быстрый сборщик для CMake-пресетов",
+      "platforms": ["windows", "linux", "macos"],
+      "minVersion": "1.11.0",
+      "recommendedVersion": "1.12.1",
+      "executables": {
+        "windows": ["ninja.exe"],
+        "linux": ["ninja"],
+        "macos": ["ninja"]
+      },
+      "versionArgs": ["--version"],
+      "versionRegex": "(\\d+\\.\\d+\\.\\d+)",
+      "envVars": [],
+      "searchPaths": {
+        "windows": [
+          "C:/Qt/Tools/Ninja/ninja.exe",
+          "C:/Program Files/Ninja/ninja.exe"
+        ],
+        "linux": ["/usr/bin/ninja", "/usr/local/bin/ninja"],
+        "macos": ["/opt/homebrew/bin/ninja", "/usr/local/bin/ninja"]
+      },
+      "managedSubdir": "ninja",
+      "managedBinRel": {
+        "windows": ".",
+        "linux": ".",
+        "macos": "."
+      },
+      "download": {
+        "windows": {
+          "url": "https://github.com/ninja-build/ninja/releases/download/v1.12.1/ninja-win.zip",
+          "archiveType": "zip",
+          "sizeMB": 1,
+          "sha256": ""
+        },
+        "linux": {
+          "url": "https://github.com/ninja-build/ninja/releases/download/v1.12.1/ninja-linux.zip",
+          "archiveType": "zip",
+          "sizeMB": 1,
+          "sha256": ""
+        },
+        "macos": {
+          "url": "https://github.com/ninja-build/ninja/releases/download/v1.12.1/ninja-mac.zip",
+          "archiveType": "zip",
+          "sizeMB": 1,
+          "sha256": ""
+        }
+      }
+    },
+    "msbuild": {
+      "name": "MSBuild / Visual Studio Build Tools",
+      "description": "Builds .slnx / .vcxproj (AzForge.dll, d3d8.dll, AmodPack, AzmPack, SampleMod)",
+      "descriptionRu": "Сборка .slnx / .vcxproj (AzForge.dll, d3d8.dll, AmodPack, AzmPack, SampleMod)",
+      "platforms": ["windows"],
+      "minVersion": "17.0.0",
+      "recommendedVersion": "17.12.0",
+      "executables": {
+        "windows": ["MSBuild.exe"]
+      },
+      "versionArgs": ["-version", "-nologo"],
+      "versionRegex": "(\\d+\\.\\d+\\.\\d+)",
+      "envVars": ["MSBUILD_EXE"],
+      "probe": "vswhere",
+      "searchPaths": {
+        "windows": [
+          "C:/Program Files/Microsoft Visual Studio/2022/Community/MSBuild/Current/Bin/MSBuild.exe",
+          "C:/Program Files/Microsoft Visual Studio/2022/BuildTools/MSBuild/Current/Bin/MSBuild.exe",
+          "C:/Program Files/Microsoft Visual Studio/18/Community/MSBuild/Current/Bin/MSBuild.exe"
+        ]
+      },
+      "managedSubdir": "vsbuildtools",
+      "managedBinRel": {
+        "windows": "MSBuild/Current/Bin"
+      },
+      "download": {
+        "windows": {
+          "url": "https://aka.ms/vs/17/release/vs_BuildTools.exe",
+          "archiveType": "installer",
+          "sizeMB": 2400,
+          "sha256": ""
+        }
+      }
+    },
+    "mingw": {
+      "name": "MinGW-w64 (g++)",
+      "description": "C++ compiler (MinGW) for AFModConstructor and local mod builds",
+      "descriptionRu": "Компилятор C++ (MinGW) для AFModConstructor и локальной сборки модов",
+      "platforms": ["windows"],
+      "minVersion": "12.0.0",
+      "recommendedVersion": "13.1.0",
+      "executables": {
+        "windows": ["g++.exe"]
+      },
+      "versionArgs": ["--version"],
+      "versionRegex": "(\\d+\\.\\d+\\.\\d+)",
+      "envVars": ["MINGW_HOME"],
+      "searchPaths": {
+        "windows": [
+          "C:/Qt/Tools/mingw1310_64/bin/g++.exe",
+          "{repo}/AFModConstructor/compiler/bin/g++.exe"
+        ]
+      },
+      "managedSubdir": "mingw",
+      "managedBinRel": {
+        "windows": "bin"
+      },
+      "download": {
+        "windows": {
+          "url": "",
+          "archiveType": "7z",
+          "sizeMB": 180,
+          "sha256": ""
+        }
+      }
+    },
+    "qt6": {
+      "name": "Qt 6 SDK",
+      "description": "Desktop UI framework for AFModConstructor",
+      "descriptionRu": "Фреймворк GUI для AFModConstructor",
+      "platforms": ["windows", "linux", "macos"],
+      "minVersion": "6.5.0",
+      "recommendedVersion": "6.10.1",
+      "executables": {
+        "windows": ["qmake6.exe", "qmake.exe"],
+        "linux": ["qmake6", "qmake"],
+        "macos": ["qmake6", "qmake"]
+      },
+      "versionArgs": ["-query", "QT_VERSION"],
+      "versionRegex": "(\\d+\\.\\d+\\.\\d+)",
+      "envVars": ["QT6_DIR", "Qt6_DIR"],
+      "searchPaths": {
+        "windows": [
+          "C:/Qt/6.10.1/mingw_64/bin/qmake.exe",
+          "C:/Qt/6.8.0/mingw_64/bin/qmake.exe"
+        ],
+        "linux": ["/usr/bin/qmake6", "/usr/lib/qt6/bin/qmake"],
+        "macos": ["/opt/homebrew/opt/qt/bin/qmake", "/usr/local/opt/qt/bin/qmake"]
+      },
+      "managedSubdir": "qt6",
+      "managedBinRel": {
+        "windows": "bin",
+        "linux": "bin",
+        "macos": "bin"
+      },
+      "download": {
+        "windows": {
+          "url": "",
+          "archiveType": "aqt",
+          "sizeMB": 620,
+          "sha256": ""
+        },
+        "linux": {
+          "url": "",
+          "archiveType": "aqt",
+          "sizeMB": 540,
+          "sha256": ""
+        },
+        "macos": {
+          "url": "",
+          "archiveType": "aqt",
+          "sizeMB": 580,
+          "sha256": ""
+        }
+      }
+    },
+    "emsdk": {
+      "name": "Emscripten SDK (em++)",
+      "description": "C/C++ to WebAssembly compiler for Playground and mod-compiler",
+      "descriptionRu": "Компилятор C/C++ в WebAssembly для песочницы и mod-compiler",
+      "platforms": ["windows", "linux", "macos"],
+      "minVersion": "3.1.50",
+      "recommendedVersion": "3.1.74",
+      "executables": {
+        "windows": ["em++.bat", "em++.py", "em++"],
+        "linux": ["em++"],
+        "macos": ["em++"]
+      },
+      "versionArgs": ["--version"],
+      "versionRegex": "emcc.*?(\\d+\\.\\d+\\.\\d+)",
+      "envVars": ["EMSDK", "EMPP_BIN"],
+      "probe": "emsdk",
+      "searchPaths": {
+        "windows": [
+          "%USERPROFILE%/.emsdk/upstream/emscripten/em++.bat",
+          "%USERPROFILE%/.emsdk/upstream/emscripten/em++.py",
+          "%USERPROFILE%/emsdk/upstream/emscripten/em++.bat",
+          "%USERPROFILE%/emsdk/upstream/emscripten/em++.py",
+          "C:/emsdk/upstream/emscripten/em++.bat",
+          "C:/emsdk/upstream/emscripten/em++.py"
+        ],
+        "linux": [
+          "$HOME/.emsdk/upstream/emscripten/em++",
+          "$HOME/emsdk/upstream/emscripten/em++",
+          "/opt/emsdk/upstream/emscripten/em++",
+          "/emsdk/upstream/emscripten/em++"
+        ],
+        "macos": [
+          "$HOME/.emsdk/upstream/emscripten/em++",
+          "$HOME/emsdk/upstream/emscripten/em++",
+          "/opt/homebrew/bin/em++"
+        ]
+      },
+      "managedSubdir": "emsdk",
+      "managedBinRel": {
+        "windows": "upstream/emscripten",
+        "linux": "upstream/emscripten",
+        "macos": "upstream/emscripten"
+      },
+      "download": {
+        "windows": {
+          "url": "https://github.com/emscripten-core/emsdk/archive/refs/heads/main.zip",
+          "archiveType": "zip",
+          "sizeMB": 950,
+          "sha256": ""
+        },
+        "linux": {
+          "url": "https://github.com/emscripten-core/emsdk/archive/refs/heads/main.tar.gz",
+          "archiveType": "tar.gz",
+          "sizeMB": 880,
+          "sha256": ""
+        },
+        "macos": {
+          "url": "https://github.com/emscripten-core/emsdk/archive/refs/heads/main.tar.gz",
+          "archiveType": "tar.gz",
+          "sizeMB": 900,
+          "sha256": ""
+        }
+      }
+    },
+    "dotnet": {
+      "name": ".NET SDK",
+      "description": "Builds the Windows WPF installer (AzForgeSetup)",
+      "descriptionRu": "Сборка WPF-установщика AzForgeSetup",
+      "platforms": ["windows"],
+      "minVersion": "8.0.0",
+      "recommendedVersion": "8.0.404",
+      "executables": {
+        "windows": ["dotnet.exe"]
+      },
+      "versionArgs": ["--version"],
+      "versionRegex": "(\\d+\\.\\d+\\.\\d+)",
+      "envVars": ["DOTNET_ROOT"],
+      "searchPaths": {
+        "windows": [
+          "C:/Program Files/dotnet/dotnet.exe"
+        ]
+      },
+      "managedSubdir": "dotnet",
+      "managedBinRel": {
+        "windows": "."
+      },
+      "download": {
+        "windows": {
+          "url": "https://dot.net/v1/dotnet-install.ps1",
+          "archiveType": "script",
+          "sizeMB": 215,
+          "sha256": ""
+        }
+      }
+    },
+    "git": {
+      "name": "Git",
+      "description": "Version control and submodule fetching",
+      "descriptionRu": "Система контроля версий и загрузка подмодулей",
+      "platforms": ["windows", "linux", "macos"],
+      "minVersion": "2.30.0",
+      "recommendedVersion": "2.47.1",
+      "executables": {
+        "windows": ["git.exe"],
+        "linux": ["git"],
+        "macos": ["git"]
+      },
+      "versionArgs": ["--version"],
+      "versionRegex": "git version\\s+(\\d+\\.\\d+\\.\\d+)",
+      "envVars": [],
+      "searchPaths": {
+        "windows": ["C:/Program Files/Git/cmd/git.exe"],
+        "linux": ["/usr/bin/git"],
+        "macos": ["/usr/bin/git", "/opt/homebrew/bin/git"]
+      },
+      "managedSubdir": "git",
+      "managedBinRel": {
+        "windows": "cmd",
+        "linux": "bin",
+        "macos": "bin"
+      },
+      "download": {
+        "windows": {
+          "url": "",
+          "archiveType": "zip",
+          "sizeMB": 65,
+          "sha256": ""
+        },
+        "linux": {
+          "url": "",
+          "archiveType": "tar.gz",
+          "sizeMB": 40,
+          "sha256": ""
+        },
+        "macos": {
+          "url": "",
+          "archiveType": "tar.gz",
+          "sizeMB": 45,
+          "sha256": ""
+        }
+      }
+    },
+    "node": {
+      "name": "Node.js",
+      "description": "Runs JS module checks and packages the VS Code extension",
+      "descriptionRu": "Проверка JS-модулей сайта и сборка расширения VS Code",
+      "platforms": ["windows", "linux", "macos"],
+      "minVersion": "18.0.0",
+      "recommendedVersion": "22.13.1",
+      "executables": {
+        "windows": ["node.exe"],
+        "linux": ["node"],
+        "macos": ["node"]
+      },
+      "versionArgs": ["--version"],
+      "versionRegex": "v(\\d+\\.\\d+\\.\\d+)",
+      "envVars": [],
+      "searchPaths": {
+        "windows": ["C:/Program Files/nodejs/node.exe"],
+        "linux": ["/usr/bin/node", "/usr/local/bin/node"],
+        "macos": ["/opt/homebrew/bin/node", "/usr/local/bin/node"]
+      },
+      "managedSubdir": "node",
+      "managedBinRel": {
+        "windows": ".",
+        "linux": "bin",
+        "macos": "bin"
+      },
+      "download": {
+        "windows": {
+          "url": "https://nodejs.org/dist/v22.13.1/node-v22.13.1-win-x64.zip",
+          "archiveType": "zip",
+          "sizeMB": 31,
+          "sha256": ""
+        },
+        "linux": {
+          "url": "https://nodejs.org/dist/v22.13.1/node-v22.13.1-linux-x64.tar.xz",
+          "archiveType": "tar.xz",
+          "sizeMB": 26,
+          "sha256": ""
+        },
+        "macos": {
+          "url": "https://nodejs.org/dist/v22.13.1/node-v22.13.1-darwin-arm64.tar.gz",
+          "archiveType": "tar.gz",
+          "sizeMB": 42,
+          "sha256": ""
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,185 @@
+{
+  "schemaVersion": 1,
+  "targets": {
+    "core": {
+      "name": "AzForge Core (DLL + Proxy + Packers)",
+      "nameRu": "Ядро AzForge (DLL + Proxy + Packers)",
+      "description": "AzForge.dll, d3d8.dll, AmodPack.exe, and AzmPack.exe",
+      "descriptionRu": "AzForge.dll, d3d8.dll, AmodPack.exe и AzmPack.exe",
+      "platforms": ["windows"],
+      "backend": "msbuild",
+      "supportedBackends": ["msbuild", "cmake"],
+      "dependsOn": [],
+      "toolchains": ["msbuild"],
+      "backendToolchains": {
+        "msbuild": ["msbuild"],
+        "cmake": ["cmake", "ninja"]
+      },
+      "sourceDir": ".",
+      "buildDir": "build/core",
+      "msbuild": {
+        "solution": "AzForge.slnx",
+        "projects": [
+          "AzForge.vcxproj",
+          "D3d8Proxy/D3d8Proxy.vcxproj",
+          "AmodPack/AmodPack.vcxproj",
+          "AzmPack/AzmPack.vcxproj"
+        ],
+        "platform": "x86"
+      },
+      "cmake": {
+        "sourceDir": ".",
+        "buildDir": "build/core",
+        "presetRelease": "core-release",
+        "presetDebug": "core-debug"
+      },
+      "outputs": [
+        "Release/AzForge.dll",
+        "Release/d3d8.dll",
+        "Release/AmodPack.exe",
+        "Release/AzmPack.exe"
+      ],
+      "deploy": {
+        "game": [
+          "Release/AzForge.dll",
+          "Release/d3d8.dll"
+        ],
+        "bin": [
+          "Release/AmodPack.exe",
+          "Release/AzmPack.exe"
+        ]
+      }
+    },
+    "sdk": {
+      "name": "SDK & SampleMod",
+      "nameRu": "SDK и SampleMod",
+      "description": "Build SampleMod and sync SDK headers to ~/.bazkamaz/sdk",
+      "descriptionRu": "Сборка SampleMod и синхронизация заголовков SDK в ~/.bazkamaz/sdk",
+      "platforms": ["windows"],
+      "backend": "msbuild",
+      "supportedBackends": ["msbuild", "cmake"],
+      "dependsOn": ["core"],
+      "toolchains": ["msbuild"],
+      "backendToolchains": {
+        "msbuild": ["msbuild"],
+        "cmake": ["cmake", "ninja"]
+      },
+      "sourceDir": "sdk",
+      "buildDir": "build/sdk",
+      "msbuild": {
+        "solution": "AzForge.slnx",
+        "projects": [
+          "sdk/SampleMod/SampleMod.vcxproj"
+        ],
+        "platform": "x86"
+      },
+      "cmake": {
+        "sourceDir": "sdk",
+        "buildDir": "build/sdk"
+      },
+      "outputs": [
+        "Release/SampleMod.amod"
+      ],
+      "deploy": {
+        "sdk": [
+          "sdk/include"
+        ]
+      }
+    },
+    "constructor": {
+      "name": "AFModConstructor",
+      "nameRu": "AFModConstructor",
+      "description": "Visual mod constructor (C++ / Qt6 / CMake + Ninja)",
+      "descriptionRu": "Визуальный конструктор модов (C++ / Qt6 / CMake + Ninja)",
+      "platforms": ["windows", "linux", "macos"],
+      "backend": "cmake",
+      "supportedBackends": ["cmake"],
+      "dependsOn": [],
+      "toolchains": ["cmake", "ninja", "mingw", "qt6"],
+      "sourceDir": "AFModConstructor",
+      "buildDir": "AFModConstructor/build",
+      "cmake": {
+        "sourceDir": "AFModConstructor",
+        "buildDir": "AFModConstructor/build",
+        "presetRelease": "mingw-release",
+        "presetDebug": "mingw-debug"
+      },
+      "outputs": [
+        "AFModConstructor/build"
+      ]
+    },
+    "wasm": {
+      "name": "Playground WASM (Azangara)",
+      "nameRu": "Playground WASM (Azangara)",
+      "description": "Build azangara.js and azangara.wasm for the web Playground",
+      "descriptionRu": "Сборка azangara.js и azangara.wasm для браузерной песочницы",
+      "platforms": ["windows", "linux", "macos"],
+      "backend": "emscripten",
+      "supportedBackends": ["emscripten"],
+      "dependsOn": [],
+      "toolchains": ["python", "emsdk"],
+      "sourceDir": "AzForge-site/playground/recomp",
+      "buildDir": "AzForge-site/playground/recomp/obj",
+      "emscripten": {
+        "script": "AzForge-site/playground/recomp/build_recomp.py"
+      },
+      "outputs": [
+        "AzForge-site/playground/azangara.js",
+        "AzForge-site/playground/azangara.wasm"
+      ]
+    },
+    "compiler-server": {
+      "name": "Local Mod Compiler Server",
+      "nameRu": "Локальный сервер компиляции модов",
+      "description": "Stateless C++ -> WASM SIDE_MODULE HTTP service (tools/mod-compiler)",
+      "descriptionRu": "HTTP-сервис C++ -> WASM SIDE_MODULE (tools/mod-compiler)",
+      "platforms": ["windows", "linux", "macos"],
+      "backend": "none",
+      "supportedBackends": ["none"],
+      "dependsOn": [],
+      "toolchains": ["python", "emsdk"],
+      "sourceDir": "tools/mod-compiler",
+      "buildDir": "",
+      "outputs": [
+        "tools/mod-compiler/server.py"
+      ]
+    },
+    "site": {
+      "name": "Web Portal & Playground",
+      "nameRu": "Веб-сайт и Playground",
+      "description": "Static AzForge-site portal served locally over HTTP",
+      "descriptionRu": "Статический портал AzForge-site (локальный HTTP-сервер)",
+      "platforms": ["windows", "linux", "macos"],
+      "backend": "none",
+      "supportedBackends": ["none"],
+      "dependsOn": [],
+      "toolchains": ["python"],
+      "sourceDir": "AzForge-site",
+      "buildDir": "",
+      "outputs": [
+        "AzForge-site/index.html",
+        "AzForge-site/playground/index.html"
+      ]
+    },
+    "installer": {
+      "name": "AzForgeSetup Installer",
+      "nameRu": "Установщик AzForgeSetup",
+      "description": "Windows WPF installer (installer/AzForgeSetup.csproj)",
+      "descriptionRu": "WPF-установщик Windows (installer/AzForgeSetup.csproj)",
+      "platforms": ["windows"],
+      "backend": "dotnet",
+      "supportedBackends": ["dotnet"],
+      "dependsOn": ["core", "sdk"],
+      "toolchains": ["dotnet"],
+      "sourceDir": "installer",
+      "buildDir": "installer/output",
+      "dotnet": {
+        "project": "installer/AzForgeSetup.csproj",
+        "buildScript": "installer/build.ps1"
+      },
+      "outputs": [
+        "installer/output/AzForge-Setup.exe"
+      ]
+    }
+  }
+}

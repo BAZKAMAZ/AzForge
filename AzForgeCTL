@@ -1,0 +1,25 @@
+#!/usr/bin/env sh
+set -eu
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ENTRY="$SCRIPT_DIR/tools/AzForgeCTL/__main__.py"
+AZ_HOME="${AZFORGE_HOME:-$HOME/.bazkamaz}"
+MANAGED_PY="$AZ_HOME/toolchains/python/bin/python3"
+
+check_py() {
+    "$1" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1
+}
+
+if [ -x "$MANAGED_PY" ] && check_py "$MANAGED_PY"; then
+    exec "$MANAGED_PY" -B "$ENTRY" "$@"
+fi
+
+for candidate in python3 python; do
+    if command -v "$candidate" >/dev/null 2>&1 && check_py "$candidate"; then
+        exec "$candidate" -B "$ENTRY" "$@"
+    fi
+done
+
+echo "[AzForgeCTL] Python 3.10+ not found in PATH or $MANAGED_PY." >&2
+echo "[STUB] Auto-download of isolated Python is disabled in scaffold mode." >&2
+exit 1
