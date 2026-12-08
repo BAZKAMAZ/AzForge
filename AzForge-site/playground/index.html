@@ -13,7 +13,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="../css/base.css?v=2">
 <link rel="stylesheet" href="playground.css?v=15">
-<link rel="stylesheet" href="custom/custom-editors.css?v=2">
+<link rel="stylesheet" href="custom/custom-editors.css?v=6">
 </head>
 <body class="playground" data-theme="dark" data-spotlight="on">
 
@@ -314,6 +314,7 @@
                 <span class="gfs-bar-path" id="gfsBarPath"></span>
                 <span class="gfs-bar-enc" id="gfsBarEnc"></span>
                 <div class="gfs-bar-acts">
+                  <button type="button" class="gfs-bar-btn is-accent" id="btnGfsBarSave" disabled title="Save to MEMFS (Ctrl+S)">Save</button>
                   <button type="button" class="gfs-bar-btn" id="btnGfsBarReload" title="Reload from MEMFS">↻</button>
                   <button type="button" class="gfs-bar-btn is-accent" id="btnGfsBarResmod" title="Copy to active project resmod/">→ resmod/</button>
                   <button type="button" class="gfs-bar-btn" id="btnGfsBarRevert" title="Revert to original">↩ Revert</button>
@@ -484,14 +485,18 @@
 <script src="sdk-cpp-index.js?v=1"></script>
 <script src="ide-fs.js?v=5"></script>
 <script src="ide-share.js?v=5"></script>
-<script src="ide-gamefs.js?v=3"></script>
-<script src="custom/registry.js?v=2"></script>
-<script src="custom/sav-dat-editor.js?v=2"></script>
-<script src="custom/texture-viewer.js?v=2"></script>
-<script src="custom/audio-viewer.js?v=2"></script>
+<script src="ide-gamefs.js?v=4"></script>
+<script src="custom/registry.js?v=4"></script>
+<script src="custom/sav-dat-editor.js?v=3"></script>
+<script src="custom/texture-viewer.js?v=4"></script>
+<script src="custom/audio-viewer.js?v=4"></script>
+<script src="custom/mmd/mmd-codec.js?v=2"></script>
+<script src="custom/mmd/mmd-gl.js?v=3"></script>
+<script src="custom/mmd/mmd-edit.js?v=1"></script>
+<script src="custom/mmd/mmd-viewer.js?v=4"></script>
 <script src="ide-intellisense.js?v=5"></script>
-<script src="ide-editor.js?v=12"></script>
-<script src="playground.js?v=19"></script>
+<script src="ide-editor.js?v=15"></script>
+<script src="playground.js?v=20"></script>
 <script src="azangara.js?v=10"></script>
 </body>
 </html>

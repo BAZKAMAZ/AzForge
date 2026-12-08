@@ -11,6 +11,10 @@
   var ensureConsoleVisibleFn = null;
   var resetLayoutFn = null;
   var refreshSplitterTitlesFn = null;
+  var setAutoFullWidthFn = null;
+  var toggleGameSplitFn = null;
+  var isGameVisibleFn = null;
+  var ensureGameVisibleFn = null;
   var MONACO_VERSION = "0.52.2";
   var MONACO_BASES = [
     "vendor/monaco/vs",
@@ -34,7 +38,7 @@
     selectedDir: "",      // target directory for New File / New Folder / Upload
     collapsedDirs: {},    // dirPath -> true
     dirtyFiles: {},       // path -> true
-    saveTimers: {},       // path -> timeout id
+    binPanes: {},         // tabId -> { el, blobUrl }
     clangDiags: [],
     manifestDiags: [],
     bottomTab: "console", // "console" | "problems" | "io"
@@ -305,101 +309,92 @@
     updateStatusBar();
   }
 
-  function scheduleSaveFile(path, content) {
+  function getSavedTextForTab(path) {
     if (isGameTab(path)) {
-      if (!GFS()) return;
-      var gRel = gameRelOf(path);
-      state.dirtyFiles[path] = true;
-      renderTabs();
-      if (state.saveTimers[path]) clearTimeout(state.saveTimers[path]);
-      state.saveTimers[path] = setTimeout(function () {
-        delete state.saveTimers[path];
-        GFS().writeText(gRel, content);
-        delete state.dirtyFiles[path];
-        renderTabs();
-        updateGameFsBar();
-      }, 350);
-      return;
+      if (!GFS()) return null;
+      var gr = GFS().readFile(gameRelOf(path));
+      return (gr && gr.kind === "text") ? String(gr.text || "") : null;
     }
-    if (!FS()) return;
-    var ap = FS().getActiveProject();
-    var ownerProjId = ap ? ap.id : "";
-    state.dirtyFiles[path] = true;
-    renderTabs();
-    if (state.saveTimers[path]) clearTimeout(state.saveTimers[path]);
-    state.saveTimers[path] = setTimeout(function () {
-      delete state.saveTimers[path];
-      var curP = FS().getActiveProject();
-      if (ownerProjId && (!curP || curP.id !== ownerProjId)) return;
-      FS().writeFile(path, content, "text", ownerProjId).then(function (saved) {
-        if (!saved) return;
-        delete state.dirtyFiles[path];
-        if (path === "mod.json") revalidateManifest(content);
-        renderTabs();
-        renderProjectSelect();
-        updateWelcomeInfo();
-      }).catch(function () {});
-    }, 350);
+    if (!FS()) return null;
+    var rec = FS().getFile(path);
+    return (rec && rec.kind === "text") ? String(rec.content || "") : null;
+  }
+
+  function markTextDirty(path, content) {
+    if (!path || path === "welcome") return;
+    var saved = getSavedTextForTab(path);
+    var changed = (saved === null) ? true : (saved !== content);
+    var wasDirty = !!state.dirtyFiles[path];
+    if (changed) state.dirtyFiles[path] = true;
+    else delete state.dirtyFiles[path];
+    if (path === "mod.json") revalidateManifest(content);
+    if (wasDirty !== changed) {
+      renderTabs();
+      updateGameFsBar();
+    }
+  }
+
+  function saveTextTab(tabId, showToast) {
+    if (!tabId || tabId === "welcome") return Promise.resolve(false);
+    var val = null;
+    if (state.models[tabId]) {
+      val = state.models[tabId].getValue();
+    } else if (state.activeTab === tabId) {
+      var ta = $("#codeEditor");
+      if (ta && !ta.readOnly) val = ta.value;
+    }
+    if (val === null) return Promise.resolve(false);
+
+    if (isGameTab(tabId)) {
+      if (!GFS()) return Promise.resolve(false);
+      var gRel = gameRelOf(tabId);
+      GFS().writeText(gRel, val);
+      delete state.dirtyFiles[tabId];
+      renderTabs();
+      updateGameFsBar();
+      if (state.sidebarOpen && state.sidebarMode === "gamefs") GFS().renderTree();
+      if (showToast) notify(T("Сохранено в MEMFS", "Saved to MEMFS"), "/" + gRel, "ok");
+      return Promise.resolve(true);
+    }
+
+    if (!FS()) return Promise.resolve(false);
+    var apObj = FS().getActiveProject();
+    var ownerProjId = apObj ? apObj.id : "";
+    return FS().writeFile(tabId, val, "text", ownerProjId).then(function (saved) {
+      if (!saved) return false;
+      delete state.dirtyFiles[tabId];
+      if (tabId === "mod.json") revalidateManifest(val);
+      renderTabs();
+      renderProjectSelect();
+      updateWelcomeInfo();
+      if (showToast) notify(T("Сохранено", "Saved"), tabId, "ok");
+      return true;
+    }).catch(function () { return false; });
   }
 
   function flushAllPendingSaves(showToast) {
-    if (!FS()) return Promise.resolve();
-    var apObj = FS().getActiveProject();
-    var ownerProjId = apObj ? apObj.id : "";
-    var pending = [];
-    var savedGameFile = false;
-    Object.keys(state.saveTimers).forEach(function (path) {
-      clearTimeout(state.saveTimers[path]);
-      delete state.saveTimers[path];
-      var m = state.models[path];
-      var val = m ? m.getValue() : null;
-      if (val !== null) {
-        if (isGameTab(path)) {
-          if (GFS()) {
-            GFS().writeText(gameRelOf(path), val);
-            savedGameFile = true;
-          }
-          delete state.dirtyFiles[path];
-        } else {
-          pending.push(FS().writeFile(path, val, "text", ownerProjId).then(function (saved) {
-            if (!saved) return;
-            delete state.dirtyFiles[path];
-            if (path === "mod.json") revalidateManifest(val);
-          }));
-        }
+    var dirtyPaths = Object.keys(state.dirtyFiles);
+    var targets = [];
+    dirtyPaths.forEach(function (p) {
+      if (state.models[p] || (p === state.activeTab && $("#codeEditor") && !$("#codeEditor").readOnly)) {
+        targets.push(p);
       }
     });
-    if (isGameTab(state.activeTab) && state.models[state.activeTab] && GFS()) {
-      var gr = gameRelOf(state.activeTab);
-      GFS().writeText(gr, state.models[state.activeTab].getValue());
-      delete state.dirtyFiles[state.activeTab];
-      savedGameFile = true;
-    } else if (state.activeTab !== "welcome" && state.models[state.activeTab]) {
-      var ap = state.activeTab;
-      var av = state.models[ap].getValue();
-      var cur = FS().getFile(ap);
-      if (cur && cur.kind === "text" && cur.content !== av) {
-        pending.push(FS().writeFile(ap, av, "text", ownerProjId).then(function (saved) {
-          if (!saved) return;
-          delete state.dirtyFiles[ap];
-          if (ap === "mod.json") revalidateManifest(av);
-        }));
+    if (!targets.length) {
+      if (showToast && state.activeTab && state.activeTab !== "welcome") {
+        return saveTextTab(state.activeTab, true);
       }
+      return Promise.resolve();
     }
-    return Promise.all(pending).then(function () {
-      renderTabs();
-      updateWelcomeInfo();
-      if (savedGameFile) updateGameFsBar();
-      if (showToast) {
-        if (isGameTab(state.activeTab)) {
-          notify(T("Сохранено в MEMFS", "Saved to MEMFS"), "/" + gameRelOf(state.activeTab), "ok");
-        } else {
-          notify(
-            T("Сохранено в IndexedDB", "Saved to IndexedDB"),
-            state.activeTab !== "welcome" ? state.activeTab : "",
-            "ok"
-          );
-        }
+    var jobs = targets.map(function (p) { return saveTextTab(p, false); });
+    return Promise.all(jobs).then(function (results) {
+      var savedCount = results.filter(Boolean).length;
+      if (showToast && savedCount > 0) {
+        notify(
+          T("Сохранено файлов: " + savedCount, "Saved files: " + savedCount),
+          targets.length === 1 ? (isGameTab(targets[0]) ? ("/" + gameRelOf(targets[0])) : targets[0]) : "",
+          "ok"
+        );
       }
     });
   }
@@ -418,12 +413,9 @@
     });
     state.models = {};
     state.dirtyFiles = {};
-    Object.keys(state.saveTimers).forEach(function (k) { clearTimeout(state.saveTimers[k]); });
-    state.saveTimers = {};
   }
 
   function disposeModel(path) {
-    if (state.saveTimers[path]) { clearTimeout(state.saveTimers[path]); delete state.saveTimers[path]; }
     delete state.dirtyFiles[path];
     if (state.modelSubs[path]) {
       try { state.modelSubs[path].dispose(); } catch (e) {}
@@ -470,7 +462,7 @@
       var val = model.getValue();
       var ta = $("#codeEditor");
       if (ta && state.activeTab === path) ta.value = val;
-      scheduleSaveFile(path, val);
+      markTextDirty(path, val);
     });
     return model;
   }
@@ -529,6 +521,12 @@
     if (modEl) modEl.classList.toggle("hidden", !gRec.isMod);
     var revBtn = $("#btnGfsBarRevert");
     if (revBtn) revBtn.disabled = !gRec.hasOriginal;
+    var saveBtn = $("#btnGfsBarSave");
+    if (saveBtn) {
+      var isDirty = !!state.dirtyFiles[state.activeTab];
+      saveBtn.disabled = !isDirty;
+      saveBtn.textContent = isDirty ? T("Сохранить *", "Save *") : T("Сохранить", "Save");
+    }
     var resBtn = $("#btnGfsBarResmod");
     if (resBtn) resBtn.disabled = !(FS() && FS().getActiveProject());
   }
@@ -536,11 +534,11 @@
   function reloadGameTab(rel) {
     var id = gameTabId(rel);
     if (!GFS()) return;
-    if (state.saveTimers[id]) { clearTimeout(state.saveTimers[id]); delete state.saveTimers[id]; }
     delete state.dirtyFiles[id];
     var fresh = GFS().readFile(rel);
     if (!fresh) {
       disposeModel(id);
+      disposeBinaryPane(id);
       closeTab(id);
       return;
     }
@@ -554,7 +552,8 @@
       updateStatusBar();
     } else {
       disposeModel(id);
-      if (state.activeTab === id) activateTab(id);
+      disposeBinaryPane(id);
+      if (state.activeTab === id) activateTab(id, { forceReload: true });
     }
   }
 
@@ -628,6 +627,7 @@
       expandAncestors(dstPath);
       syncResmodToLiveMemfs();
       renderExplorer();
+      renderTabs();
       updateGameFsBar();
       if (state.activeTab === id && rec.kind === "binary") activateTab(id);
       notify(T("Скопировано в resmod/", "Copied to resmod/"), dstPath + " → /mod_files/" + rec.rel.toLowerCase(), "ok");
@@ -649,8 +649,12 @@
     }
     GFS().setSelected(clean);
     var id = gameTabId(clean);
-    disposeModel(id);
-    activateTab(id);
+    var alreadyOpen = state.openTabs.indexOf(id) !== -1;
+    if (opts.forceReload || !alreadyOpen) {
+      disposeModel(id);
+      disposeBinaryPane(id);
+    }
+    activateTab(id, { forceReload: !!opts.forceReload });
   }
 
   /* ---------- Self-hosted Monaco AMD Loader with CDN & Textarea Fallback ---------- */
@@ -792,6 +796,9 @@
       });
     });
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, function () {
+      saveTextTab(state.activeTab, true);
+    });
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyS, function () {
       flushAllPendingSaves(true);
     });
 
@@ -818,16 +825,52 @@
     updateStatusBar();
   }
 
-  /* ---------- Binary Asset Preview ---------- */
-  function revokePreviewBlob() {
-    var box = $("#ideBinaryView");
-    if (box && window.AzCustomEditors) {
-      window.AzCustomEditors.unmount(box);
+  /* ---------- Binary Asset Preview (Per-Tab Live Pane Cache) ---------- */
+  function getActiveBinBox() {
+    var pane = state.binPanes[state.activeTab];
+    return pane ? pane.el : null;
+  }
+
+  function disposeBinaryPane(tabId) {
+    var pane = state.binPanes[tabId];
+    if (!pane) return;
+    if (pane.el && window.AzCustomEditors) {
+      window.AzCustomEditors.unmount(pane.el);
     }
+    if (pane.blobUrl) {
+      try { URL.revokeObjectURL(pane.blobUrl); } catch (e) {}
+    }
+    if (pane.el && pane.el.parentNode) {
+      try { pane.el.parentNode.removeChild(pane.el); } catch (e) {}
+    }
+    delete state.binPanes[tabId];
+    delete state.dirtyFiles[tabId];
+  }
+
+  function disposeAllBinaryPanes() {
+    Object.keys(state.binPanes).forEach(disposeBinaryPane);
     if (state.previewBlobUrl) {
       try { URL.revokeObjectURL(state.previewBlobUrl); } catch (e) {}
       state.previewBlobUrl = "";
     }
+  }
+
+  function hideAllBinaryPanes(activeTabId) {
+    Object.keys(state.binPanes).forEach(function (k) {
+      var pane = state.binPanes[k];
+      if (!pane || !pane.el) return;
+      var show = (k === activeTabId);
+      var wasHidden = pane.el.classList.contains("hidden");
+      pane.el.classList.toggle("hidden", !show);
+      if (window.AzCustomEditors && window.AzCustomEditors.isMounted(pane.el)) {
+        if (show && wasHidden) window.AzCustomEditors.notifyVisibility(pane.el, true);
+        else if (!show && !wasHidden) window.AzCustomEditors.notifyVisibility(pane.el, false);
+      }
+    });
+  }
+
+  function revokePreviewBlob() {
+    disposeAllBinaryPanes();
   }
 
   function setBinaryTabDirty(tabId, dirty) {
@@ -847,10 +890,8 @@
     setTimeout(function () { try { URL.revokeObjectURL(url); } catch (_) {} }, 1500);
   }
 
-  function renderBinaryPreview(rec) {
-    revokePreviewBlob();
-    var box = $("#ideBinaryView");
-    if (!box || !rec) return;
+  function renderBinaryPreviewInto(box, rec) {
+    if (!box || !rec) return "";
     var ext = FS().extOf(rec.path);
     var isResmod = rec.path.toLowerCase().indexOf("resmod/") === 0;
     var mountPath = isResmod ? ("/mod_files/" + rec.path.slice(7).toLowerCase()) : T("не монтируется (помести в resmod/)", "not mounted (place under resmod/)");
@@ -876,7 +917,7 @@
             updateStatusBar();
           });
         },
-        onReload: function () { activateTab(rec.path); },
+        onReload: function () { activateTab(rec.path, { forceReload: true }); },
         onReplace: function () {
           var inp = document.createElement("input");
           inp.type = "file";
@@ -887,7 +928,7 @@
               return FS().writeFile(rec.path, new Uint8Array(ab), "binary", projId).then(function () {
                 if (isResmod) syncResmodToLiveMemfs();
                 if (window.AzToast) window.AzToast(T("Файл заменён", "File replaced"), rec.path, "ok");
-                activateTab(rec.path);
+                activateTab(rec.path, { forceReload: true });
               });
             }).catch(function (err) {
               if (window.AzToast) window.AzToast(T("Ошибка", "Error"), String((err && err.message) || err), "err");
@@ -903,18 +944,19 @@
         notify: function (title, msg, kind) { if (window.AzToast) window.AzToast(title, msg, kind); },
         formatBytes: function (n) { return FS().formatBytes(n); }
       });
-      if (mounted) return;
+      if (mounted) return "";
     }
 
+    var blobUrl = "";
     var mediaHtml = "";
     if (ext === ".png" || ext === ".jpg" || ext === ".jpeg" || ext === ".bmp" || ext === ".webp" || ext === ".gif") {
       var mime = ext === ".jpg" || ext === ".jpeg" ? "image/jpeg" : ("image/" + ext.slice(1));
-      state.previewBlobUrl = URL.createObjectURL(new Blob([buf], { type: mime }));
-      mediaHtml = '<div class="ide-bin-media"><img src="' + state.previewBlobUrl + '" alt="' + escHtml(rec.path) + '"></div>';
+      blobUrl = URL.createObjectURL(new Blob([buf], { type: mime }));
+      mediaHtml = '<div class="ide-bin-media"><img src="' + blobUrl + '" alt="' + escHtml(rec.path) + '"></div>';
     } else if (ext === ".ogg" || ext === ".wav" || ext === ".mp3") {
       var amime = ext === ".ogg" ? "audio/ogg" : (ext === ".wav" ? "audio/wav" : "audio/mpeg");
-      state.previewBlobUrl = URL.createObjectURL(new Blob([buf], { type: amime }));
-      mediaHtml = '<div class="ide-bin-media"><audio controls src="' + state.previewBlobUrl + '"></audio></div>';
+      blobUrl = URL.createObjectURL(new Blob([buf], { type: amime }));
+      mediaHtml = '<div class="ide-bin-media"><audio controls src="' + blobUrl + '"></audio></div>';
     } else {
       mediaHtml = '<div class="ide-bin-placeholder">' + escHtml(ext ? ext.toUpperCase() : "BINARY") + "</div>";
     }
@@ -935,6 +977,7 @@
         deleteEntry(rec.path);
       });
     }
+    return blobUrl;
   }
 
   /* ---------- Diagnostics (Clang + live mod.json) ---------- */
@@ -1270,6 +1313,7 @@
         (res.renamed || []).forEach(function (pair) {
           var op = pair[0], np = pair[1];
           disposeModel(op);
+          disposeBinaryPane(op);
           state.openTabs = state.openTabs.map(function (t) { return t === op ? np : t; });
           if (state.activeTab === op) state.activeTab = np;
         });
@@ -1289,12 +1333,14 @@
     if (!FS()) return;
     FS().deletePath(targetPath).then(function (res) {
       var removed = res.removed || [];
-      removed.forEach(disposeModel);
+      removed.forEach(function (rp) {
+        disposeModel(rp);
+        disposeBinaryPane(rp);
+      });
       state.openTabs = state.openTabs.filter(function (t) { return removed.indexOf(t) === -1; });
       if (!state.openTabs.length) state.openTabs.push("welcome");
       if (state.selectedDir === targetPath) state.selectedDir = "";
       if (removed.indexOf(state.activeTab) !== -1) {
-        revokePreviewBlob();
         activateTab(state.openTabs[state.openTabs.length - 1]);
       } else {
         renderTabs();
@@ -1871,8 +1917,8 @@
       var badge = "";
       if (fc && fc.errs > 0) {
         badge = '<span class="ide-tab-err">' + fc.errs + "</span>";
-      } else if (state.dirtyFiles[tabId] || (isGT && GFS() && GFS().isEdited(rawPath))) {
-        badge = '<span class="ide-tab-dirty" title="' + escHtml(isGT ? T("Изменён в MEMFS", "Edited in MEMFS") : T("Сохранение...", "Saving...")) + '"></span>';
+      } else if (state.dirtyFiles[tabId]) {
+        badge = '<span class="ide-tab-dirty" title="' + escHtml(T("Несохранённые изменения (Ctrl+S)", "Unsaved changes (Ctrl+S)")) + '"></span>';
       }
       var closeBtn = state.openTabs.length > 1
         ? '<button type="button" class="ide-tab-x" aria-label="Close">×</button>'
@@ -1888,6 +1934,7 @@
           closeTab(tabId);
           return;
         }
+        if (state.activeTab === tabId) return;
         activateTab(tabId);
       });
       bar.appendChild(btn);
@@ -1936,16 +1983,28 @@
       if (langEl) langEl.textContent = "AzForge Studio";
       return;
     }
+    var binBox = getActiveBinBox();
+    var customMeta = (binBox && !binBox.classList.contains("hidden") && window.AzCustomEditors)
+      ? window.AzCustomEditors.getActiveMeta(binBox)
+      : null;
+    var customLabel = (customMeta && (customMeta.labelRu || customMeta.labelEn))
+      ? T(customMeta.labelRu || customMeta.labelEn, customMeta.labelEn || customMeta.labelRu)
+      : "";
+
     if (isGameTab(state.activeTab) && GFS()) {
       var gRec = GFS().readFile(gameRelOf(state.activeTab));
       if (gRec && gRec.kind === "binary") {
         if (posEl) posEl.textContent = GFS().formatBytes(gRec.size);
-        if (langEl) langEl.textContent = "MEMFS Binary";
+        if (langEl) langEl.textContent = customLabel ? ("MEMFS · " + customLabel) : "MEMFS Binary";
         return;
       }
       var gl = langForPath(gameRelOf(state.activeTab));
       if (langEl) {
-        langEl.textContent = "MEMFS · " + (gl === "azscript" ? "AzScript" : gl === "ini" ? "INI" : gl === "azjson" ? "JSON" : gl === "cpp" ? "C++" : "Text");
+        var gDet = (gl === "azscript" || gl === "plaintext" || gl === "ini") ? detectActiveTextKind(state.activeTab) : null;
+        var gLbl = gDet
+          ? T(gDet.labelRu, gDet.labelEn)
+          : (gl === "azscript" ? "AzScript" : gl === "ini" ? "INI" : gl === "azjson" ? "JSON" : gl === "cpp" ? "C++" : "Text");
+        langEl.textContent = "MEMFS · " + gLbl;
       }
       if (posEl) {
         if (state.editor && state.editor.getModel()) {
@@ -1960,17 +2019,25 @@
     var rec = FS() ? FS().getFile(state.activeTab) : null;
     if (rec && rec.kind === "binary") {
       if (posEl) posEl.textContent = FS().formatBytes(rec.size);
-      if (langEl) langEl.textContent = "Binary";
+      if (langEl) langEl.textContent = customLabel || "Binary";
       return;
     }
     var lang = langForPath(state.activeTab);
     if (langEl) {
-      langEl.textContent = lang === "cpp"
-        ? (state.monacoFailed ? "C++17 (basic)" : "C++17")
-        : lang === "azjson" ? "JSON"
-        : lang === "azxml" ? "XML"
-        : lang === "azscript" ? "AzScript"
-        : "Text";
+      if (customLabel) {
+        langEl.textContent = customLabel;
+      } else if (lang === "cpp") {
+        langEl.textContent = state.monacoFailed ? "C++17 (basic)" : "C++17";
+      } else if (lang === "azjson") {
+        langEl.textContent = "JSON";
+      } else if (lang === "azxml") {
+        langEl.textContent = "XML";
+      } else if (lang === "azscript" || lang === "plaintext") {
+        var det = detectActiveTextKind(state.activeTab);
+        langEl.textContent = det ? T(det.labelRu, det.labelEn) : "Text";
+      } else {
+        langEl.textContent = "Text";
+      }
     }
     if (posEl) {
       if (state.editor && state.editor.getModel()) {
@@ -1982,7 +2049,31 @@
     }
   }
 
-  function activateTab(tabId) {
+  function detectActiveTextKind(tabId) {
+    if (!tabId || tabId === "welcome" || !window.AzCustomEditors || typeof window.AzCustomEditors.detectTextKind !== "function") {
+      return null;
+    }
+    var path = isGameTab(tabId) ? gameRelOf(tabId) : tabId;
+    var ext = FS() ? FS().extOf(path) : "";
+    if (ext !== ".txt" && ext !== ".cfg" && ext !== ".ini" && ext !== ".scr" && ext !== ".script") {
+      return null;
+    }
+    var txt = "";
+    if (state.models[tabId]) {
+      txt = state.models[tabId].getValue();
+    } else if (isGameTab(tabId) && GFS()) {
+      var gr = GFS().readFile(path);
+      if (gr && gr.kind === "text") txt = String(gr.text || gr.content || "");
+    } else if (FS()) {
+      var pr = FS().getFile(path);
+      if (pr && pr.kind === "text") txt = String(pr.content || "");
+    }
+    return window.AzCustomEditors.detectTextKind(path, txt);
+  }
+
+  function activateTab(tabId, opts) {
+    opts = opts || {};
+    var forceReload = !!opts.forceReload;
     var isGT = isGameTab(tabId);
     if (isGT) {
       if (!GFS() || !GFS().exists(gameRelOf(tabId))) {
@@ -2008,16 +2099,24 @@
 
     if (welcomeEl) welcomeEl.classList.toggle("hidden", !isWelcome);
     if (codeStage) codeStage.classList.toggle("hidden", isWelcome || isBin);
-    if (binView) binView.classList.toggle("hidden", !isBin);
+    if (binView) {
+      binView.classList.toggle("hidden", !isBin);
+      binView.classList.toggle("has-bin-panes", isBin);
+    }
 
-    if (isBin) {
-      if (isGT && gRec) {
-        revokePreviewBlob();
-        var box = $("#ideBinaryView");
-        if (box) {
-          state.previewBlobUrl = GFS().renderBinaryInspector(box, gRec, {
+    if (isBin && binView) {
+      var existingPane = state.binPanes[tabId];
+      if (!existingPane || forceReload) {
+        disposeBinaryPane(tabId);
+        var paneEl = document.createElement("div");
+        paneEl.className = "ide-bin-pane";
+        paneEl.setAttribute("data-tab-pane", tabId);
+        binView.appendChild(paneEl);
+        var blobUrl = "";
+        if (isGT && gRec) {
+          blobUrl = GFS().renderBinaryInspector(paneEl, gRec, {
             hasProject: !!(FS() && FS().getActiveProject()),
-            onReload: function () { activateTab(tabId); },
+            onReload: function () { activateTab(tabId, { forceReload: true }); },
             onSaved: function () {
               renderTabs();
               if (state.sidebarOpen && state.sidebarMode === "gamefs" && GFS()) GFS().renderTree();
@@ -2025,13 +2124,21 @@
             },
             onDirtyChange: function (dirty) { setBinaryTabDirty(tabId, dirty); }
           }) || "";
+        } else {
+          blobUrl = renderBinaryPreviewInto(paneEl, rec) || "";
         }
-      } else {
-        renderBinaryPreview(rec);
+        state.binPanes[tabId] = { el: paneEl, blobUrl: blobUrl };
       }
+      hideAllBinaryPanes(tabId);
     } else {
-      revokePreviewBlob();
+      hideAllBinaryPanes(null);
     }
+
+    var activeBin = getActiveBinBox();
+    var wantsWide = !!(isBin && activeBin && window.AzCustomEditors && window.AzCustomEditors.wantsFullWidth(activeBin));
+    var edPaneEl = $(".pg-editor-pane");
+    if (edPaneEl) edPaneEl.classList.toggle("is-custom-mode", !!(isBin && activeBin && window.AzCustomEditors && window.AzCustomEditors.isMounted(activeBin)));
+    if (setAutoFullWidthFn) setAutoFullWidthFn(wantsWide, tabId);
 
     updateGameFsBar();
     renderTabs();
@@ -2063,7 +2170,8 @@
   function closeTab(tabId) {
     var idx = state.openTabs.indexOf(tabId);
     if (idx === -1) return;
-    if (isGameTab(tabId)) disposeModel(tabId);
+    disposeModel(tabId);
+    disposeBinaryPane(tabId);
     state.openTabs.splice(idx, 1);
     if (!state.openTabs.length) {
       state.openTabs.push("welcome");
@@ -2273,13 +2381,14 @@
       var usableH = Math.max(1, totalH - HANDLE_PX);
 
       // Horizontal (Editor <-> Game)
+      var effectiveCol = (autoFullWidth && !manualShowGame) ? "viewport" : layout.colCollapsed;
       var topCollapsed = layout.rowCollapsed === "top";
-      var edCollapsed = topCollapsed || layout.colCollapsed === "editor";
-      var vpCollapsed = topCollapsed || layout.colCollapsed === "viewport";
+      var edCollapsed = topCollapsed || effectiveCol === "editor";
+      var vpCollapsed = topCollapsed || effectiveCol === "viewport";
 
-      if (layout.colCollapsed === "editor") {
+      if (effectiveCol === "editor") {
         grid.style.gridTemplateColumns = "0px " + HANDLE_PX + "px minmax(0, 1fr)";
-      } else if (layout.colCollapsed === "viewport") {
+      } else if (effectiveCol === "viewport") {
         grid.style.gridTemplateColumns = "minmax(0, 1fr) " + HANDLE_PX + "px 0px";
       } else if (typeof preview.leftPx === "number") {
         var pLeft = Math.max(0, Math.min(usableW, Math.round(preview.leftPx)));
@@ -2318,8 +2427,8 @@
 
       if (handleV) {
         handleV.classList.toggle("is-collapsed", topCollapsed);
-        handleV.classList.toggle("is-edge-left", !topCollapsed && layout.colCollapsed === "editor");
-        handleV.classList.toggle("is-edge-right", !topCollapsed && layout.colCollapsed === "viewport");
+        handleV.classList.toggle("is-edge-left", !topCollapsed && effectiveCol === "editor");
+        handleV.classList.toggle("is-edge-right", !topCollapsed && effectiveCol === "viewport");
       }
       if (handleH) {
         handleH.classList.toggle("is-edge-bottom", conCollapsed);
@@ -2327,8 +2436,51 @@
       }
 
       updateHandleTitles();
+      if (window.AzCustomEditors && typeof window.AzCustomEditors.syncChrome === "function") {
+        window.AzCustomEditors.syncChrome();
+      }
       notifyChildren();
     }
+
+    var autoFullWidth = false;
+    var manualShowGame = false;
+    var lastAutoTab = "";
+
+    setAutoFullWidthFn = function (flag, tabId) {
+      var next = !!flag;
+      var changedTab = tabId !== lastAutoTab;
+      lastAutoTab = tabId || "";
+      if (changedTab || !next) manualShowGame = false;
+      if (next && typeof window.AzSetGameFocus === "function") window.AzSetGameFocus(false);
+      autoFullWidth = next;
+      applyLayout();
+    };
+
+    isGameVisibleFn = function () {
+      if (window.innerWidth <= 1120) return true;
+      var effectiveCol = (autoFullWidth && !manualShowGame) ? "viewport" : layout.colCollapsed;
+      return layout.rowCollapsed !== "top" && effectiveCol !== "viewport";
+    };
+
+    toggleGameSplitFn = function () {
+      if (window.innerWidth <= 1120) return;
+      if (autoFullWidth) {
+        manualShowGame = !manualShowGame;
+        if (manualShowGame && layout.colCollapsed === "viewport") layout.colCollapsed = "none";
+      } else {
+        layout.colCollapsed = layout.colCollapsed === "viewport" ? "none" : "viewport";
+        saveLayout();
+      }
+      if (layout.rowCollapsed === "top") layout.rowCollapsed = "none";
+      applyLayout();
+    };
+
+    ensureGameVisibleFn = function () {
+      if (autoFullWidth) manualShowGame = true;
+      if (layout.colCollapsed === "viewport") layout.colCollapsed = "none";
+      if (layout.rowCollapsed === "top") layout.rowCollapsed = "none";
+      applyLayout();
+    };
 
     ensureConsoleVisibleFn = function () {
       if (layout.rowCollapsed === "console") {
@@ -2358,7 +2510,7 @@
       handleV.addEventListener("pointerdown", function (e) {
         if (window.innerWidth <= 1120 || e.button !== 0) return;
         dragV = true;
-        startedColState = layout.colCollapsed;
+        startedColState = (autoFullWidth && !manualShowGame) ? "viewport" : layout.colCollapsed;
         handleV.setPointerCapture(e.pointerId);
         handleV.classList.add("dragging");
         document.body.classList.add("pg-resizing-v");
@@ -2383,6 +2535,7 @@
         }
         if (startedColState === "viewport" && layout.colCollapsed === "viewport") {
           if (rect.right - e.clientX >= RESTORE_X_PX) {
+            if (autoFullWidth) manualShowGame = true;
             layout.colCollapsed = "none";
             startedColState = "none";
             var openL2 = Math.max(MIN_EDITOR_PX, Math.min(usableW - MIN_VIEWPORT_PX, rawLeft));
@@ -2396,9 +2549,11 @@
           layout.colCollapsed = "editor";
           applyLayout();
         } else if (rawRight < COLLAPSE_VIEWPORT_PX) {
-          layout.colCollapsed = "viewport";
+          if (autoFullWidth) manualShowGame = false;
+          else layout.colCollapsed = "viewport";
           applyLayout();
         } else {
+          if (autoFullWidth) manualShowGame = true;
           layout.colCollapsed = "none";
           var dim = "";
           var clampedL = rawLeft;
@@ -2424,6 +2579,12 @@
       handleV.addEventListener("pointercancel", stopDragV);
       handleV.addEventListener("dblclick", function () {
         if (window.innerWidth <= 1120) return;
+        if (autoFullWidth) {
+          manualShowGame = !manualShowGame;
+          if (manualShowGame && layout.colCollapsed === "viewport") layout.colCollapsed = "none";
+          applyLayout();
+          return;
+        }
         if (layout.colCollapsed !== "none") {
           layout.colCollapsed = "none";
         } else {
@@ -2589,9 +2750,8 @@
     updateStatusBar();
     if (refreshSplitterTitlesFn) refreshSplitterTitlesFn();
     if (GFS()) GFS().applyI18n();
-    var binBox = $("#ideBinaryView");
-    if (binBox && !binBox.classList.contains("hidden") && window.AzCustomEditors && window.AzCustomEditors.isMounted(binBox)) {
-      window.AzCustomEditors.applyI18n(binBox);
+    if (window.AzCustomEditors && typeof window.AzCustomEditors.applyI18nAll === "function") {
+      window.AzCustomEditors.applyI18nAll();
     }
     updateGameFsBar();
     if (window.AzRefreshStatusI18n) window.AzRefreshStatusI18n();
@@ -2879,6 +3039,10 @@
         notify(T("Перечитано из MEMFS", "Reloaded from MEMFS"), "/" + gameRelOf(state.activeTab), "info");
       }
     });
+    var bGfsSave = $("#btnGfsBarSave");
+    if (bGfsSave) bGfsSave.addEventListener("click", function () {
+      if (isGameTab(state.activeTab)) saveTextTab(state.activeTab, true);
+    });
     var bGfsRes = $("#btnGfsBarResmod");
     if (bGfsRes) bGfsRes.addEventListener("click", function () {
       if (isGameTab(state.activeTab)) copyGameFileToResmod(gameRelOf(state.activeTab));
@@ -2925,7 +3089,7 @@
         if (state.models[p] && state.models[p].getValue() !== ta.value) {
           state.models[p].setValue(ta.value);
         } else {
-          scheduleSaveFile(p, ta.value);
+          markTextDirty(p, ta.value);
         }
       });
       ta.addEventListener("keydown", function (e) {
@@ -2934,17 +3098,42 @@
           flushAllPendingSaves(false).then(function () {
             if (typeof state.onBuild === "function") state.onBuild();
           });
+        } else if ((e.ctrlKey || e.metaKey) && (e.code === "KeyS" || e.key === "s" || e.key === "S")) {
+          e.preventDefault();
+          if (e.shiftKey) flushAllPendingSaves(true);
+          else saveTextTab(state.activeTab, true);
         } else if (e.key === "Tab") {
           e.preventDefault();
           var s = ta.selectionStart, end = ta.selectionEnd;
           ta.value = ta.value.substring(0, s) + "    " + ta.value.substring(end);
           ta.selectionStart = ta.selectionEnd = s + 4;
-          if (state.activeTab !== "welcome") scheduleSaveFile(state.activeTab, ta.value);
+          if (state.activeTab !== "welcome") markTextDirty(state.activeTab, ta.value);
         }
       });
     }
 
+    // Global Ctrl+S / Ctrl+Shift+S for active text tabs (also works on RU keyboard layout)
+    window.addEventListener("keydown", function (ev) {
+      if (ev.defaultPrevented) return;
+      if (!(ev.ctrlKey || ev.metaKey) || ev.altKey) return;
+      if (ev.code !== "KeyS") return;
+      if (window._azGameHasFocus) return;
+      var codeStage = $("#ideCodeStage");
+      if (!codeStage || codeStage.classList.contains("hidden")) return;
+      if (!state.activeTab || state.activeTab === "welcome") return;
+      ev.preventDefault();
+      if (ev.shiftKey) flushAllPendingSaves(true);
+      else saveTextTab(state.activeTab, true);
+    });
+
     initResizer();
+    if (window.AzCustomEditors && typeof window.AzCustomEditors.setHostControls === "function") {
+      window.AzCustomEditors.setHostControls({
+        canToggleGame: function () { return window.innerWidth > 1120; },
+        isGameVisible: function () { return isGameVisibleFn ? isGameVisibleFn() : true; },
+        toggleGame: function () { if (toggleGameSplitFn) toggleGameSplitFn(); }
+      });
+    }
     setBottomTab("console");
     applyI18n();
 
@@ -3010,7 +3199,10 @@
     setSource: function (text, path) {
       var target = path || "Mod.cpp";
       var val = String(text == null ? "" : text);
-      if (state.models[target]) state.models[target].setValue(val);
+      if (state.models[target]) {
+        state.suppressModelSave = true;
+        try { state.models[target].setValue(val); } finally { state.suppressModelSave = false; }
+      }
       if (FS() && state.ready) {
         return FS().writeFile(target, val, "text").then(function () {
           delete state.dirtyFiles[target];
@@ -3037,6 +3229,14 @@
     layout: syncMinimapAndLayout,
     resetLayout: function () { if (resetLayoutFn) resetLayoutFn(); },
     ensureConsoleVisible: function () { if (ensureConsoleVisibleFn) ensureConsoleVisibleFn(); },
+    ensureGameVisible: function () { if (ensureGameVisibleFn) ensureGameVisibleFn(); },
+    isGameVisible: function () { return isGameVisibleFn ? isGameVisibleFn() : true; },
+    toggleGameSplit: function () { if (toggleGameSplitFn) toggleGameSplitFn(); },
+    detectTextKind: function (path, text) {
+      return (window.AzCustomEditors && window.AzCustomEditors.detectTextKind)
+        ? window.AzCustomEditors.detectTextKind(path, text)
+        : null;
+    },
     getBottomTab: function () { return state.bottomTab; },
     setBottomTab: setBottomTab,
     openGameFile: openGameFile,

@@ -670,6 +670,9 @@
     win.AzCustomEditors.register({
       id: "sav-dat-editor",
       priority: 20,
+      fullWidth: true,
+      labelRu: "Сохранение / Данные",
+      labelEn: "Save / Data",
       match: function (ctx) {
         if (!ctx) return false;
         var ext = (ctx.ext || "").toLowerCase();

@@ -397,6 +397,9 @@
     win.AzCustomEditors.register({
       id: "audio-viewer",
       priority: 18,
+      fullWidth: true,
+      labelRu: "Аудио",
+      labelEn: "Audio",
       match: function (ctx) {
         if (!ctx) return false;
         return !!AUDIO_EXTS[(ctx.ext || "").toLowerCase()];
@@ -973,42 +976,63 @@
                   '<button type="button" class="azce-tab' + (st.mode === "spectrogram" ? " is-active" : "") + '" data-mode="spectrogram">' + escHtml(T("Спектр", "Spectrogram")) + "</button>" +
                 "</div>" +
                 '<div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">' +
-                  '<button type="button" class="azce-btn' + (st.showEdit ? " is-primary" : "") + '" id="azavToggleEdit">' + escHtml(T("Правка", "Edit")) + "</button>" +
-                  '<button type="button" class="azce-btn' + (st.showInfo ? " is-primary" : "") + '" id="azavToggleInfo">' + escHtml(T("Инфо", "Info")) + "</button>" +
+                  '<button type="button" class="azce-btn azav-compact-only' + (st.showEdit ? " is-primary" : "") + '" id="azavToggleEdit">' + escHtml(T("Правка", "Edit")) + "</button>" +
+                  '<button type="button" class="azce-btn azav-compact-only' + (st.showInfo ? " is-primary" : "") + '" id="azavToggleInfo">' + escHtml(T("Инфо", "Info")) + "</button>" +
                   '<button type="button" class="azce-btn azce-btn-icon" id="azavZoomOut">−</button>' +
                   '<span class="azce-cell-hint" id="azavZoomVal" style="min-width:30px;text-align:center">' + st.zoom.toFixed(st.zoom >= 10 ? 0 : 1) + "×</span>" +
                   '<button type="button" class="azce-btn azce-btn-icon" id="azavZoomIn">+</button>' +
                   '<button type="button" class="azce-btn" id="azavZoomFit">1×</button>' +
                 "</div>" +
               "</div>" +
-              '<div class="azce-toolbar' + (st.showEdit ? "" : " hidden") + '">' +
-                '<button type="button" class="azce-btn" id="azavEdTrim"' + (st.hasSel ? "" : " disabled") + '>' + escHtml(T("Обрезать", "Trim")) + "</button>" +
-                '<button type="button" class="azce-btn" id="azavEdNorm">' + escHtml(T("Нормал. −1dB", "Norm −1dB")) + "</button>" +
-                '<button type="button" class="azce-btn" id="azavEdGainDn">−3 dB</button>' +
-                '<button type="button" class="azce-btn" id="azavEdGainUp">+3 dB</button>' +
-                '<button type="button" class="azce-btn" id="azavEdFadeIn">' + escHtml(T("Фейд вх.", "Fade In")) + "</button>" +
-                '<button type="button" class="azce-btn" id="azavEdFadeOut">' + escHtml(T("Фейд вых.", "Fade Out")) + "</button>" +
-                '<button type="button" class="azce-btn" id="azavEdRev">' + escHtml(T("Реверс", "Reverse")) + "</button>" +
-                '<button type="button" class="azce-btn aztv-sub-icon" id="azavEdUndo" title="' + escHtml(T("Отменить (Ctrl+Z)", "Undo (Ctrl+Z)")) + '"' + (st.undo.length ? "" : " disabled") + ">" + avIcon("undo", 14) + "</button>" +
+              '<div class="azce-toolbar azav-compact-only' + (st.showEdit ? "" : " hidden") + '">' +
+                '<button type="button" class="azce-btn" data-av-act="trim"' + (st.hasSel ? "" : " disabled") + '>' + escHtml(T("Обрезать", "Trim")) + "</button>" +
+                '<button type="button" class="azce-btn" data-av-act="norm">' + escHtml(T("Нормал. −1dB", "Norm −1dB")) + "</button>" +
+                '<button type="button" class="azce-btn" data-av-act="dn">−3 dB</button>' +
+                '<button type="button" class="azce-btn" data-av-act="up">+3 dB</button>' +
+                '<button type="button" class="azce-btn" data-av-act="fi">' + escHtml(T("Фейд вх.", "Fade In")) + "</button>" +
+                '<button type="button" class="azce-btn" data-av-act="fo">' + escHtml(T("Фейд вых.", "Fade Out")) + "</button>" +
+                '<button type="button" class="azce-btn" data-av-act="rev">' + escHtml(T("Реверс", "Reverse")) + "</button>" +
+                '<button type="button" class="azce-btn aztv-sub-icon" data-av-act="undo" title="' + escHtml(T("Отменить (Ctrl+Z)", "Undo (Ctrl+Z)")) + '"' + (st.undo.length ? "" : " disabled") + ">" + avIcon("undo", 14) + "</button>" +
                 (!isWav && st.dirty ? ('<span class="azce-pill is-edit">' + escHtml(T("Экспорт → WAV", "Export → WAV")) + "</span>") : "") +
               "</div>" +
-              '<div class="azav-info-drawer' + (st.showInfo ? "" : " hidden") + '">' +
-                '<div class="azce-kv-grid" style="margin-top:0">' +
-                  '<div class="azce-kv"><span class="azce-kv-k">' + escHtml(T("Частота", "Sample rate")) + '</span><span class="azce-kv-v">' + st.sampleRate + " Hz</span></div>" +
-                  '<div class="azce-kv"><span class="azce-kv-k">' + escHtml(T("Каналы", "Channels")) + '</span><span class="azce-kv-v">' + escHtml(chText) + "</span></div>" +
-                  '<div class="azce-kv"><span class="azce-kv-k">' + escHtml(T("Длина", "Duration")) + '</span><span class="azce-kv-v">' + formatTime(st.duration, true) + "</span></div>" +
-                  '<div class="azce-kv"><span class="azce-kv-k">' + escHtml(T("Сэмплов", "Frames")) + '</span><span class="azce-kv-v">' + frames.toLocaleString() + "</span></div>" +
-                  (headerMeta.bitDepth ? ('<div class="azce-kv"><span class="azce-kv-k">' + escHtml(T("Битность", "Bit depth")) + '</span><span class="azce-kv-v">' + headerMeta.bitDepth + " bit</span></div>") : "") +
-                  (headerMeta.bitrateKbps ? ('<div class="azce-kv"><span class="azce-kv-k">' + escHtml(T("Битрейт", "Bitrate")) + '</span><span class="azce-kv-v">' + headerMeta.bitrateKbps + " kbps</span></div>") : "") +
-                  '<div class="azce-kv"><span class="azce-kv-k">Peak</span><span class="azce-kv-v">' + st.stats.peakDb.toFixed(1) + " dBFS</span></div>" +
-                  '<div class="azce-kv"><span class="azce-kv-k">RMS</span><span class="azce-kv-v">' + st.stats.rmsDb.toFixed(1) + " dBFS</span></div>" +
+              '<div class="azav-workspace">' +
+                '<div class="azav-main">' +
+                  '<div class="azav-canvas-wrap">' +
+                    '<canvas class="azav-canvas" id="azavCanvas"></canvas>' +
+                  "</div>" +
+                  '<div class="azav-scroll-row">' +
+                    '<input type="range" id="azavScrollBar" min="0" max="1000" value="0"' + (st.zoom <= 1 ? " disabled" : "") + ">" +
+                  "</div>" +
                 "</div>" +
-              "</div>" +
-              '<div class="azav-canvas-wrap">' +
-                '<canvas class="azav-canvas" id="azavCanvas"></canvas>' +
-              "</div>" +
-              '<div class="azav-scroll-row">' +
-                '<input type="range" id="azavScrollBar" min="0" max="1000" value="0"' + (st.zoom <= 1 ? " disabled" : "") + ">" +
+                '<aside class="azav-side' + (st.showInfo ? " is-open" : "") + '">' +
+                  '<div class="azav-side-card">' +
+                    '<div class="azce-section-title">' + escHtml(T("Свойства", "Properties")) + "</div>" +
+                    '<div class="azce-kv-grid azav-kv-grid">' +
+                      '<div class="azce-kv"><span class="azce-kv-k">' + escHtml(T("Частота", "Sample rate")) + '</span><span class="azce-kv-v">' + st.sampleRate + " Hz</span></div>" +
+                      '<div class="azce-kv"><span class="azce-kv-k">' + escHtml(T("Каналы", "Channels")) + '</span><span class="azce-kv-v">' + escHtml(chText) + "</span></div>" +
+                      '<div class="azce-kv"><span class="azce-kv-k">' + escHtml(T("Длина", "Duration")) + '</span><span class="azce-kv-v">' + formatTime(st.duration, true) + "</span></div>" +
+                      '<div class="azce-kv"><span class="azce-kv-k">' + escHtml(T("Сэмплов", "Frames")) + '</span><span class="azce-kv-v">' + frames.toLocaleString() + "</span></div>" +
+                      (headerMeta.bitDepth ? ('<div class="azce-kv"><span class="azce-kv-k">' + escHtml(T("Битность", "Bit depth")) + '</span><span class="azce-kv-v">' + headerMeta.bitDepth + " bit</span></div>") : "") +
+                      (headerMeta.bitrateKbps ? ('<div class="azce-kv"><span class="azce-kv-k">' + escHtml(T("Битрейт", "Bitrate")) + '</span><span class="azce-kv-v">' + headerMeta.bitrateKbps + " kbps</span></div>") : "") +
+                      '<div class="azce-kv"><span class="azce-kv-k">Peak</span><span class="azce-kv-v">' + st.stats.peakDb.toFixed(1) + " dBFS</span></div>" +
+                      '<div class="azce-kv"><span class="azce-kv-k">RMS</span><span class="azce-kv-v">' + st.stats.rmsDb.toFixed(1) + " dBFS</span></div>" +
+                    "</div>" +
+                  "</div>" +
+                  '<div class="azav-side-card azav-wide-only">' +
+                    '<div class="azce-section-title">' + escHtml(T("Обработка", "Processing")) + "</div>" +
+                    '<div class="azav-edit-grid">' +
+                      '<button type="button" class="azce-btn" id="azavEdTrim" data-av-act="trim"' + (st.hasSel ? "" : " disabled") + '>' + escHtml(T("Обрезать", "Trim")) + "</button>" +
+                      '<button type="button" class="azce-btn" id="azavEdNorm" data-av-act="norm">' + escHtml(T("Нормал. −1dB", "Norm −1dB")) + "</button>" +
+                      '<button type="button" class="azce-btn" id="azavEdGainDn" data-av-act="dn">−3 dB</button>' +
+                      '<button type="button" class="azce-btn" id="azavEdGainUp" data-av-act="up">+3 dB</button>' +
+                      '<button type="button" class="azce-btn" id="azavEdFadeIn" data-av-act="fi">' + escHtml(T("Фейд вх.", "Fade In")) + "</button>" +
+                      '<button type="button" class="azce-btn" id="azavEdFadeOut" data-av-act="fo">' + escHtml(T("Фейд вых.", "Fade Out")) + "</button>" +
+                      '<button type="button" class="azce-btn" id="azavEdRev" data-av-act="rev">' + escHtml(T("Реверс", "Reverse")) + "</button>" +
+                      '<button type="button" class="azce-btn" id="azavEdUndo" data-av-act="undo" title="' + escHtml(T("Отменить (Ctrl+Z)", "Undo (Ctrl+Z)")) + '"' + (st.undo.length ? "" : " disabled") + ">" + avIcon("undo", 13) + " " + escHtml(T("Откат", "Undo")) + "</button>" +
+                    "</div>" +
+                    (!isWav && st.dirty ? ('<div style="margin-top:6px"><span class="azce-pill is-edit">' + escHtml(T("Экспорт → WAV", "Export → WAV")) + "</span></div>") : "") +
+                  "</div>" +
+                "</aside>" +
               "</div>" +
               '<div class="azav-transport">' +
                 '<div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">' +
@@ -1115,7 +1139,8 @@
           root.querySelector("#azavClearSel").addEventListener("click", function () {
             st.hasSel = false; st.selStart = st.selEnd = 0;
             updateTransportUi();
-            var tr = root.querySelector("#azavEdTrim"); if (tr) tr.disabled = true;
+            var trs = root.querySelectorAll('[data-av-act="trim"]');
+            for (var ti = 0; ti < trs.length; ti++) trs[ti].disabled = true;
             scheduleDraw();
           });
           root.querySelector("#azavMute").addEventListener("click", function () {
@@ -1130,53 +1155,50 @@
             if (gainNode) gainNode.gain.value = st.muted ? 0 : st.volume;
           });
 
-          // Basic edits
-          root.querySelector("#azavEdTrim").addEventListener("click", function () {
-            if (!st.hasSel) return;
-            var r = selectedFrameRange();
-            mutateAudio(trimChannels(st.channels, r[0], r[1]), true);
-          });
-          root.querySelector("#azavEdNorm").addEventListener("click", function () {
-            var r = selectedFrameRange();
-            var pk = 0;
-            for (var c = 0; c < st.channels.length; c++) {
-              for (var j = r[0]; j < r[1]; j++) {
-                var a = Math.abs(st.channels[c][j]);
-                if (a > pk) pk = a;
+          function runAvAction(act) {
+            if (act === "trim") {
+              if (!st.hasSel) return;
+              var rt = selectedFrameRange();
+              mutateAudio(trimChannels(st.channels, rt[0], rt[1]), true);
+            } else if (act === "norm") {
+              var rn = selectedFrameRange();
+              var pk = 0;
+              for (var c = 0; c < st.channels.length; c++) {
+                for (var j = rn[0]; j < rn[1]; j++) {
+                  var a = Math.abs(st.channels[c][j]);
+                  if (a > pk) pk = a;
+                }
               }
+              if (pk <= 1e-6) return;
+              mutateAudio(applyGain(st.channels, Math.pow(10, -1 / 20) / pk, rn[0], rn[1]), false);
+            } else if (act === "dn") {
+              var rd = selectedFrameRange();
+              mutateAudio(applyGain(st.channels, Math.pow(10, -3 / 20), rd[0], rd[1]), false);
+            } else if (act === "up") {
+              var ru = selectedFrameRange();
+              mutateAudio(applyGain(st.channels, Math.pow(10, 3 / 20), ru[0], ru[1]), false);
+            } else if (act === "fi") {
+              var rfi = selectedFrameRange();
+              mutateAudio(applyFade(st.channels, true, rfi[0], rfi[1]), false);
+            } else if (act === "fo") {
+              var rfo = selectedFrameRange();
+              mutateAudio(applyFade(st.channels, false, rfo[0], rfo[1]), false);
+            } else if (act === "rev") {
+              var rrv = selectedFrameRange();
+              mutateAudio(reverseChannels(st.channels, rrv[0], rrv[1]), false);
+            } else if (act === "undo") {
+              if (!st.undo.length) return;
+              stopPlayback(false);
+              st.channels = st.undo.pop();
+              rebuildWaveCache();
+              if (!st.undo.length) setDirty(false);
+              renderShell();
             }
-            if (pk <= 1e-6) return;
-            var target = Math.pow(10, -1 / 20); // -1 dBFS
-            mutateAudio(applyGain(st.channels, target / pk, r[0], r[1]), false);
-          });
-          root.querySelector("#azavEdGainDn").addEventListener("click", function () {
-            var r = selectedFrameRange();
-            mutateAudio(applyGain(st.channels, Math.pow(10, -3 / 20), r[0], r[1]), false);
-          });
-          root.querySelector("#azavEdGainUp").addEventListener("click", function () {
-            var r = selectedFrameRange();
-            mutateAudio(applyGain(st.channels, Math.pow(10, 3 / 20), r[0], r[1]), false);
-          });
-          root.querySelector("#azavEdFadeIn").addEventListener("click", function () {
-            var r = selectedFrameRange();
-            mutateAudio(applyFade(st.channels, true, r[0], r[1]), false);
-          });
-          root.querySelector("#azavEdFadeOut").addEventListener("click", function () {
-            var r = selectedFrameRange();
-            mutateAudio(applyFade(st.channels, false, r[0], r[1]), false);
-          });
-          root.querySelector("#azavEdRev").addEventListener("click", function () {
-            var r = selectedFrameRange();
-            mutateAudio(reverseChannels(st.channels, r[0], r[1]), false);
-          });
-          root.querySelector("#azavEdUndo").addEventListener("click", function () {
-            if (!st.undo.length) return;
-            stopPlayback(false);
-            st.channels = st.undo.pop();
-            rebuildWaveCache();
-            if (!st.undo.length) setDirty(false);
-            renderShell();
-          });
+          }
+          var actBtns = root.querySelectorAll("[data-av-act]");
+          for (var ai = 0; ai < actBtns.length; ai++) {
+            actBtns[ai].addEventListener("click", function () { runAvAction(this.getAttribute("data-av-act")); });
+          }
 
           // Interactive canvas
           viewCanvas = root.querySelector("#azavCanvas");
@@ -1242,7 +1264,8 @@
                 st.hasSel = true;
                 st.selStart = drag.anchorNorm;
                 st.selEnd = en;
-                var tr = root.querySelector("#azavEdTrim"); if (tr) tr.disabled = false;
+                var trsOn = root.querySelectorAll('[data-av-act="trim"]');
+              for (var tOn = 0; tOn < trsOn.length; tOn++) trsOn[tOn].disabled = false;
                 updateTransportUi(); scheduleDraw();
               }
             }
@@ -1252,8 +1275,15 @@
           viewCanvas.addEventListener("pointerup", endDrag);
           viewCanvas.addEventListener("pointercancel", endDrag);
 
+          function syncWideClass() {
+            var w = root.clientWidth || box.clientWidth || 0;
+            if (w <= 0) return;
+            root.classList.toggle("is-wide", w >= 860);
+          }
+          syncWideClass();
           if (typeof ResizeObserver !== "undefined") {
-            resizeObs = new ResizeObserver(function () { scheduleDraw(); });
+            resizeObs = new ResizeObserver(function () { syncWideClass(); scheduleDraw(); });
+            resizeObs.observe(root);
             resizeObs.observe(viewCanvas);
           }
           updateTransportUi();
@@ -1333,6 +1363,8 @@
 
         return {
           onI18n: function () { renderShell(); scheduleDraw(); },
+          onActivate: function () { syncWideClass(); scheduleDraw(); },
+          onDeactivate: function () { if (st.playing) stopPlayback(false); },
           dispose: function () {
             disposed = true;
             stopPlayback(false);

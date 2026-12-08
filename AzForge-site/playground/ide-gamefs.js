@@ -1687,6 +1687,10 @@
     renderBinaryInspector: renderBinaryInspector,
     getEventCount: function () { return state.events.length; },
     getFileCount: function () { return state.files.length; },
+    listFiles: function () {
+      if (state.FS && (!state.files.length || state.treeDirty)) scanMemfs();
+      return state.files.slice();
+    },
     formatBytes: formatBytes,
     _internal: {
       normAbs: normAbs,

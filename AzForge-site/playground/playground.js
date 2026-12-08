@@ -1705,6 +1705,7 @@
     window._azGameHasFocus = next;
     if (!next) releaseAllHeldKeys();
   }
+  window.AzSetGameFocus = setGameFocus;
 
   window.addEventListener("pointerdown", function (e) {
     var t = e.target;

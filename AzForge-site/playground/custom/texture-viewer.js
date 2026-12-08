@@ -601,6 +601,9 @@
     win.AzCustomEditors.register({
       id: "texture-viewer",
       priority: 18,
+      fullWidth: true,
+      labelRu: "Текстура",
+      labelEn: "Texture",
       match: function (ctx) {
         if (!ctx) return false;
         return !!IMAGE_EXTS[(ctx.ext || "").toLowerCase()];
@@ -627,8 +630,8 @@
           channel: "RGBA", // RGBA | R | G | B | A
           showGrid: true,
           showChecker: true,
-          showTools: false,
-          showLayers: false,
+          showTools: (win.innerWidth || 0) > 1120,
+          showLayers: (win.innerWidth || 0) > 1120,
           zoom: 1,
           panX: 0,
           panY: 0,
@@ -1568,6 +1571,15 @@
                     '<input type="range" id="aztvLayerOp" min="0" max="100" value="' + Math.round((activeLayerObj() ? activeLayerObj().opacity : 1) * 100) + '">' +
                   "</div>" +
                   '<div class="azce-scroll aztv-layers-list" id="aztvLayersList"></div>' +
+                  '<div class="aztv-side-props">' +
+                    '<div class="azce-section-title">' + escHtml(T("Свойства", "Properties")) + "</div>" +
+                    '<div class="aztv-prop-grid">' +
+                      '<span class="aztv-prop-k">' + escHtml(T("Формат", "Format")) + '</span><span class="aztv-prop-v">' + escHtml(st.formatLabel) + "</span>" +
+                      '<span class="aztv-prop-k">' + escHtml(T("Размер", "Size")) + '</span><span class="aztv-prop-v">' + st.w + "×" + st.h + ((st.w > 0 && (st.w & (st.w - 1)) === 0 && st.h > 0 && (st.h & (st.h - 1)) === 0) ? " · POT" : "") + "</span>" +
+                      '<span class="aztv-prop-k">' + escHtml(T("Канал", "Channel")) + '</span><span class="aztv-prop-v">' + escHtml(st.channel) + "</span>" +
+                      '<span class="aztv-prop-k">' + escHtml(T("История", "History")) + '</span><span class="aztv-prop-v">' + st.undo.length + " / " + st.redo.length + "</span>" +
+                    "</div>" +
+                  "</div>" +
                 "</aside>" +
               "</div>" +
               '<div class="aztv-info-bar">' +
@@ -1984,8 +1996,15 @@
             scheduleDraw();
           });
 
+          function syncWideClass() {
+            var w = root.clientWidth || box.clientWidth || 0;
+            if (w <= 0) return;
+            root.classList.toggle("is-wide", w >= 860);
+          }
+          syncWideClass();
           if (typeof ResizeObserver !== "undefined") {
-            resizeObs = new ResizeObserver(function () { scheduleDraw(); });
+            resizeObs = new ResizeObserver(function () { syncWideClass(); scheduleDraw(); });
+            resizeObs.observe(root);
             resizeObs.observe(viewCanvas);
           }
           scheduleDraw();
@@ -2116,6 +2135,7 @@
 
         return {
           onI18n: function () { renderShell(); scheduleDraw(); },
+          onActivate: function () { syncWideClass(); scheduleDraw(); },
           dispose: function () {
             disposed = true;
             if (rafId) cancelAnimationFrame(rafId);
