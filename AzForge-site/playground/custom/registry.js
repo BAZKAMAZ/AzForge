@@ -37,6 +37,16 @@
         out[i] = '"';
         continue;
       }
+      if (ch === 59) { // ';'
+        out[i] = " ";
+        i++;
+        while (i < n && s.charCodeAt(i) !== 10 && s.charCodeAt(i) !== 13) {
+          out[i] = " ";
+          i++;
+        }
+        if (i < n) out[i] = s[i];
+        continue;
+      }
       if (ch === 47 && i + 1 < n && s.charCodeAt(i + 1) === 47) { // //
         out[i] = " ";
         out[i + 1] = " ";
@@ -83,8 +93,9 @@
     camera:    { ru: "AzScript · Камера",   en: "AzScript · Camera", badge: "CAM" },
     scores:    { ru: "AzScript · Рекорды",  en: "AzScript · Scores", badge: "SCORE" },
     dialog:    { ru: "AzScript · Диалог",   en: "AzScript · Dialog", badge: "DLG" },
-    level:     { ru: "AzScript · Уровень",  en: "AzScript · Level", badge: "LEVEL" },
-    script:    { ru: "AzScript",            en: "AzScript", badge: "SCRIPT" },
+    level:       { ru: "AzScript · Уровень",  en: "AzScript · Level", badge: "LEVEL" },
+    room_source: { ru: "AzScript · Комната",  en: "AzScript · Room",  badge: "ROOM" },
+    script:      { ru: "AzScript",            en: "AzScript", badge: "SCRIPT" },
     plain:     { ru: "Текст",               en: "Text", badge: "TXT" }
   };
 
@@ -156,7 +167,8 @@
     if (has("camera")) return makeKindResult("camera", tokens);
     if (has("score")) return makeKindResult("scores", tokens);
     if (hasAny(["d3d_dialog", "dlg_start", "dlg_reg"])) return makeKindResult("dialog", tokens);
-    if ((has("level") || has("rooms")) && has("room")) return makeKindResult("level", tokens);
+    if (has("rooms") && (has("maze") || has("room"))) return makeKindResult("level", tokens);
+    if (has("geometry") && (has("statics") || /^\s*\$row\s+"/m.test(clean))) return makeKindResult("room_source", tokens);
     if (tokens.length > 0) return makeKindResult("script", tokens);
 
     // Flat AzScript directives without braces (require >= 2 lines starting with "$ident ")

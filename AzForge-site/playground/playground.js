@@ -1884,13 +1884,37 @@
     setCompileStatus(T("Готов", "Ready"), false);
   });
 
+  function execGameConsole(cmd) {
+    cmd = String(cmd || "").trim();
+    if (!cmd) return false;
+    appendLog("> " + cmd, "");
+    if (runtimeState.inLauncher && runtimeState.bootInFlight) {
+      runtimeState.pendingPostBootAction = function () {
+        ccallVoid("AzPlayground_ExecConsole", ["string"], [cmd]);
+      };
+      if (!runtimeState.audioMounted && audioMountPromise) {
+        audioMountPromise.then(function () { queueDialogCmd(1011, 0, 0); })
+          .catch(function () { queueDialogCmd(1011, 0, 0); });
+      } else {
+        queueDialogCmd(1011, 0, 0);
+      }
+      return true;
+    }
+    if (runtimeState.engineInited) {
+      ccallVoid("AzPlayground_ExecConsole", ["string"], [cmd]);
+      return true;
+    }
+    return false;
+  }
+  window.AzExecConsole = execGameConsole;
+
   $("#consoleForm").addEventListener("submit", function (e) {
     e.preventDefault();
     var inp = $("#consoleInput");
     var cmd = inp.value.trim();
     if (!cmd) return;
-    appendLog("> " + cmd, "");
     if (cmd.toLowerCase() === "audio") {
+      appendLog("> " + cmd, "");
       var res = window._azResumeAudio ? window._azResumeAudio() : null;
       var st = window._azAudioStats || {};
       appendLog("[Audio] ctx=" + JSON.stringify(res) + " stats=" + JSON.stringify(st), "ok");
@@ -1905,19 +1929,7 @@
       inp.value = "";
       return;
     }
-    if (runtimeState.inLauncher && runtimeState.bootInFlight) {
-      runtimeState.pendingPostBootAction = function () {
-        ccallVoid("AzPlayground_ExecConsole", ["string"], [cmd]);
-      };
-      if (!runtimeState.audioMounted && audioMountPromise) {
-        audioMountPromise.then(function () { queueDialogCmd(1011, 0, 0); })
-          .catch(function () { queueDialogCmd(1011, 0, 0); });
-      } else {
-        queueDialogCmd(1011, 0, 0);
-      }
-    } else if (runtimeState.engineInited) {
-      ccallVoid("AzPlayground_ExecConsole", ["string"], [cmd]);
-    }
+    execGameConsole(cmd);
     inp.value = "";
   });
 
