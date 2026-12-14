@@ -154,6 +154,8 @@
     }
     if (has("header") && hasAny([
       "images", "images_anim", "menu_items", "static_text",
+      "text_buttons", "img_buttons", "hotkey_buttons",
+      "castle_buttons", "lists", "sliders",
       "tables", "pages", "percent_str", "time_str", "total_str",
       "reg_url", "models", "help_colors", "enabled_castles"
     ])) {
