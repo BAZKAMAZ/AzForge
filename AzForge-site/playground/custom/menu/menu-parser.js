@@ -275,12 +275,15 @@
     return ch === "t" || ch === "y";
   }
 
-  function makeSpan(lineStarts, baseOff, relKey, relClose) {
+  function makeSpan(lineStarts, baseOff, relKey, relClose, relOpen) {
     var start = baseOff + relKey;
     var end = baseOff + relClose + 1;
+    var hasInner = relOpen != null && relOpen >= 0 && relClose >= relOpen;
     return {
       start: start,
       end: end,
+      innerBegin: hasInner ? (baseOff + relOpen + 1) : start,
+      innerEnd: hasInner ? (baseOff + relClose) : end,
       line: offsetToLine(lineStarts, start),
       lineEnd: offsetToLine(lineStarts, Math.max(start, end - 1))
     };
@@ -657,6 +660,7 @@
 
   function parseMenuScript(rawText) {
     var doc = {
+      rawText: rawText ? String(rawText) : "",
       header: parseHeaderBlock("", null),
       images: [],
       animatedImages: [],
@@ -694,7 +698,7 @@
 
       var body = clean.slice(open + 1, close);
       var bodyBase = open + 1;
-      var topSpan = makeSpan(lineStarts, 0, k, Math.min(close, n - 1));
+      var topSpan = makeSpan(lineStarts, 0, k, Math.min(close, n - 1), open);
       pos = close < n ? (close + 1) : n;
 
       if (blockType === "header") {
@@ -709,7 +713,6 @@
           ip = ib.nextPos;
           var ic = ib.inner;
           var texPath = normRel(extractStr(ic, "texture"));
-          if (!texPath) continue;
           var pArr = readFloats(ic, "pos", 2);
           var sArr = readFloats(ic, "size", 2);
           var offsKey = findScriptKey(ic, "offs", 0);
@@ -731,8 +734,8 @@
             y: pArr ? pArr[1] : 0,
             width: sArr ? sArr[0] : 0,
             height: sArr ? sArr[1] : 0,
-            horzFlip: findScriptKey(ic, "horz_flip", 0) !== -1,
-            vertFlip: findScriptKey(ic, "vert_flip", 0) !== -1,
+            horzFlip: readFlag(ic, "horz_flip", false),
+            vertFlip: readFlag(ic, "vert_flip", false),
             horzRept: Math.max(1, Math.round(readFloatDef(ic, "horz_rept", 1))),
             vertRept: Math.max(1, Math.round(readFloatDef(ic, "vert_rept", 1))),
             unregOnly: readFlag(ic, "unreg_only", false),
@@ -740,7 +743,7 @@
             offsX: offsX,
             offsY: offsY,
             offsBaseIndex: -1,
-            src: makeSpan(lineStarts, bodyBase, ib.keyPos, ib.closePos)
+            src: makeSpan(lineStarts, bodyBase, ib.keyPos, ib.closePos, ib.openPos)
           };
           if (hasOffs && havePrev) {
             img.x = prevX + offsX;
@@ -789,7 +792,7 @@
             texturePaths: paths,
             fps: fps > 0 ? fps : 1,
             unregOnly: readFlag(ac, "unreg_only", false),
-            src: makeSpan(lineStarts, bodyBase, ab.keyPos, ab.closePos)
+            src: makeSpan(lineStarts, bodyBase, ab.keyPos, ab.closePos, ab.openPos)
           });
         }
       } else if (blockType === "static_text") {
@@ -800,7 +803,6 @@
           sp = sb.nextPos;
           var sc = sb.inner;
           var stText = extractQuotedExact(sc, "text");
-          if (!stText) continue;
           var stPos = readFloats(sc, "pos", 2) || [0, 0];
           var stScale = readFloats(sc, "font_scale", 2) || [1, 1];
           var stCol = readFloats(sc, "font_color", 4) || [1, 1, 1, 1];
@@ -819,7 +821,7 @@
             colorA: stCol[3],
             lineHeight: readFloatDef(sc, "line_height", 0),
             unregOnly: readFlag(sc, "unreg_only", false),
-            src: makeSpan(lineStarts, bodyBase, sb.keyPos, sb.closePos)
+            src: makeSpan(lineStarts, bodyBase, sb.keyPos, sb.closePos, sb.openPos)
           });
         }
       } else if (blockType === "menu_items" || blockType === "text_buttons") {
@@ -835,11 +837,10 @@
           var bb = extractNamedBlock(body, chosenKey, bp);
           if (!bb) break;
           bp = bb.nextPos;
-          var btn = parseButtonCore(bb.inner, isTxt, makeSpan(lineStarts, bodyBase, bb.keyPos, bb.closePos));
-          if (btn.id) {
-            btn.index = doc.buttons.length;
-            doc.buttons.push(btn);
-          }
+          var btn = parseButtonCore(bb.inner, isTxt, makeSpan(lineStarts, bodyBase, bb.keyPos, bb.closePos, bb.openPos));
+          btn.sectionKey = isTxt ? "$text_buttons" : "$menu_items";
+          btn.index = doc.buttons.length;
+          doc.buttons.push(btn);
         }
       } else if (blockType === "img_buttons") {
         var ibp = 0;
@@ -848,16 +849,14 @@
           if (!ibb) break;
           ibp = ibb.nextPos;
           var ic2 = ibb.inner;
-          var b2 = parseButtonCore(ic2, false, makeSpan(lineStarts, bodyBase, ibb.keyPos, ibb.closePos));
-          if (!b2.id) continue;
+          var b2 = parseButtonCore(ic2, false, makeSpan(lineStarts, bodyBase, ibb.keyPos, ibb.closePos, ibb.openPos));
+          b2.sectionKey = "$img_buttons";
           b2.imgEnabled = normRel(extractStr(ic2, "img_enabled"));
           b2.imgDisabled = normRel(extractStr(ic2, "img_disabled"));
           b2.imgHorzFlip = readFlag(ic2, "horz_flip", false);
-          b2.isImageButton = !!(b2.imgEnabled || b2.imgDisabled);
-          if (b2.isImageButton) {
-            b2.isTextButton = false;
-            b2.textAnchorBottomLeft = false;
-          }
+          b2.isImageButton = true;
+          b2.isTextButton = false;
+          b2.textAnchorBottomLeft = false;
           var ia = extractNamedBlock(ic2, "item_anim", 0);
           if (ia) {
             b2.hasItemAnim = true;
@@ -872,8 +871,8 @@
           var hbb = extractNamedBlock(body, "button", hbp);
           if (!hbb) break;
           hbp = hbb.nextPos;
-          var hb = parseButtonCore(hbb.inner, true, makeSpan(lineStarts, bodyBase, hbb.keyPos, hbb.closePos));
-          if (!hb.id) continue;
+          var hb = parseButtonCore(hbb.inner, true, makeSpan(lineStarts, bodyBase, hbb.keyPos, hbb.closePos, hbb.openPos));
+          hb.sectionKey = "$hotkey_buttons";
           hb.isHotkeyButton = true;
           hb.index = doc.buttons.length;
           doc.buttons.push(hb);
@@ -886,7 +885,6 @@
           lp = lb.nextPos;
           var lc = lb.inner;
           var lid = extractStr(lc, "id");
-          if (!lid) continue;
           var lPos = readFloats(lc, "pos", 2) || [0, 0];
           var lSz = readFloats(lc, "rect_size", 2) || [0, 0];
           var lCap = parseCaptionBlock(lc);
@@ -919,7 +917,7 @@
             warningText: extractStr(lc, "warning"),
             lockText: extractStr(lc, "lock"),
             unregEnabled: readFlag(lc, "unreg_enabled", true),
-            src: makeSpan(lineStarts, bodyBase, lb.keyPos, lb.closePos)
+            src: makeSpan(lineStarts, bodyBase, lb.keyPos, lb.closePos, lb.openPos)
           });
         }
       } else if (blockType === "sliders") {
@@ -930,7 +928,6 @@
           slp = slb.nextPos;
           var slc = slb.inner;
           var slid = extractStr(slc, "id");
-          if (!slid) continue;
           var sPos = readFloats(slc, "pos", 2) || [0, 0];
           var sSz = readFloats(slc, "rect_size", 2) || [0, 0];
           var sMar = readFloats(slc, "margin", 2) || [0, 0];
@@ -957,7 +954,7 @@
             warningText: extractStr(slc, "warning"),
             lockText: extractStr(slc, "lock"),
             unregEnabled: readFlag(slc, "unreg_enabled", true),
-            src: makeSpan(lineStarts, bodyBase, slb.keyPos, slb.closePos)
+            src: makeSpan(lineStarts, bodyBase, slb.keyPos, slb.closePos, slb.openPos)
           });
         }
       } else if (blockType === "models") {
@@ -968,8 +965,7 @@
           mp = mb.nextPos;
           var mc = mb.inner;
           var mPath = normRel(extractStr(mc, "model"));
-          if (!mPath) continue;
-          var mPos = readFloats(mc, "pos", 3) || [0, 0, 0];
+          var mPos = readFloats(mc, "pos", 3) || [0, 0, -10];
           var mRot = readFloats(mc, "rotate", 3);
           var mOri = readFloats(mc, "orient", 3);
           var mAxis = readFloats(mc, "axis", 3);
@@ -1002,7 +998,7 @@
             animFps: readFloatDef(mc, "anim_fps", 10),
             hasFrame: !!mFr,
             frame: mFr ? Math.round(mFr[0]) : 0,
-            src: makeSpan(lineStarts, bodyBase, mb.keyPos, mb.closePos)
+            src: makeSpan(lineStarts, bodyBase, mb.keyPos, mb.closePos, mb.openPos)
           });
         }
       } else if (blockType === "castle_buttons") {
@@ -1013,7 +1009,6 @@
           cp = cbb.nextPos;
           var cc = cbb.inner;
           var cid = extractStr(cc, "id");
-          if (!cid) continue;
 
           var cAnim = extractNamedBlock(cc, "item_anim", 0);
           var scP = (cAnim && readFloats(cAnim.inner, "scale_passive", 2)) || [1, 1];
@@ -1080,7 +1075,7 @@
             warning: extractStr(cc, "warning"),
             lock: extractStr(cc, "lock"),
             unregEnabled: readFlag(cc, "unreg_enabled", false),
-            src: makeSpan(lineStarts, bodyBase, cbb.keyPos, cbb.closePos)
+            src: makeSpan(lineStarts, bodyBase, cbb.keyPos, cbb.closePos, cbb.openPos)
           });
         }
       } else if (blockType === "tables") {
@@ -1111,7 +1106,7 @@
             rows: Math.round(readFloatDef(tc, "rows", 10)),
             rowHeight: readFloatDef(tc, "row_height", 24),
             cols: cols,
-            src: makeSpan(lineStarts, bodyBase, tb.keyPos, tb.closePos)
+            src: makeSpan(lineStarts, bodyBase, tb.keyPos, tb.closePos, tb.openPos)
           });
         }
       }

@@ -619,7 +619,7 @@
   /* ---------- Bitmap Font Helper on Canvas2D ---------- */
   function measureFontLine(bundle, text, sx, sy) {
     if (!bundle || !bundle.font || !FC() || !text) {
-      return { glyphs: [], minX: 0, maxX: 0, minY: 0, maxY: 0, width: 0, height: 0, advanceWidth: 0 };
+      return { glyphs: [], minX: 0, maxX: 0, minY: 0, maxY: 0, visualWidth: 0, visualHeight: 0, width: 0, height: 0, advanceWidth: 0 };
     }
     return FC().layoutText(bundle.font, text, {
       scaleX: sx,
@@ -952,7 +952,7 @@
     var maxY = areaY + h;
 
     if (step > 0) {
-      var drawMinor = step < 100 && step * scale >= 6;
+      var drawMinor = step < 100 && step * scale >= 9;
       ctx.save();
       ctx.font = "10px 'JetBrains Mono', monospace";
       ctx.textBaseline = "top";
@@ -961,14 +961,14 @@
         var majorX = (gx % 100) === 0;
         if (!drawMinor && !majorX) continue;
         var sx = Math.round(areaX + gx * scale) + 0.5;
-        ctx.strokeStyle = majorX ? "rgba(255,255,255,0.22)" : "rgba(255,255,255,0.09)";
+        ctx.strokeStyle = majorX ? "rgba(255,255,255,0.14)" : "rgba(255,255,255,0.045)";
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(sx, areaY);
         ctx.lineTo(sx, maxY);
         ctx.stroke();
         if (majorX && gx > 0 && gx < GAME_W) {
-          ctx.fillStyle = "rgba(200,210,230,0.68)";
+          ctx.fillStyle = "rgba(200,210,230,0.58)";
           ctx.fillText(String(gx), sx + 3, areaY + 3);
         }
       }
@@ -976,14 +976,14 @@
         var majorY = (gy % 100) === 0;
         if (!drawMinor && !majorY) continue;
         var sy = Math.round(maxY - gy * scale) + 0.5;
-        ctx.strokeStyle = majorY ? "rgba(255,255,255,0.22)" : "rgba(255,255,255,0.09)";
+        ctx.strokeStyle = majorY ? "rgba(255,255,255,0.14)" : "rgba(255,255,255,0.045)";
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(areaX, sy);
         ctx.lineTo(maxX, sy);
         ctx.stroke();
         if (majorY && gy > 0 && gy < GAME_H) {
-          ctx.fillStyle = "rgba(200,210,230,0.68)";
+          ctx.fillStyle = "rgba(200,210,230,0.58)";
           ctx.fillText(String(gy), areaX + 4, sy + 2);
         }
       }
@@ -1271,13 +1271,13 @@
       tw.value = lerp(tw.from, tw.to, easeOutCubic(tw.elapsed / ANIM_HOVER_SCALE_DUR));
     }
 
-    function updateInteraction(dt, input, areaX, areaY, scale, cfg, forcedState) {
+    function updateInteraction(dt, input, areaX, areaY, scale, cfg, forcedState, designMode) {
       if (!doc) return null;
       syncArrays(false);
       var mx = input && input.hover ? input.x : -1e7;
       var my = input && input.hover ? input.y : -1e7;
-      var clicked = !!(input && input.clicked);
-      var mouseDown = !!(input && input.mouseDown);
+      var clicked = !designMode && !!(input && input.clicked);
+      var mouseDown = !designMode && !!(input && input.mouseDown);
       var clickedTarget = null;
 
       function inRect(x, y, w, h) {
@@ -1410,18 +1410,102 @@
       return clickedTarget;
     }
 
+    function measureStaticMetrics(st, posX, posY, fontScaleX, fontScaleY, areaX, areaY, scale) {
+      if (!st) return null;
+      var sFont = assetStore.getFont(st.fontId || "default");
+      var aX = areaX + posX * scale;
+      var baseY = areaY + (GAME_H - posY) * scale;
+      if (!sFont || !st.text) {
+        var fw = 64 * scale, fh = 18 * scale;
+        var fx = aX;
+        if (st.align === "center") fx = aX - fw * 0.5;
+        else if (st.align === "right") fx = aX - fw;
+        return { font: sFont, lines: [], minX: fx, minY: baseY - fh, maxX: fx + fw, maxY: baseY, placeholder: true };
+      }
+      var rSX = scale * fontScaleX;
+      var rSY = scale * fontScaleY;
+      var lineStep = (-st.lineHeight > 0 ? -st.lineHeight : 16) * scale;
+      var rawLines = st.text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+      var bMinX = Infinity, bMinY = Infinity, bMaxX = -Infinity, bMaxY = -Infinity;
+      var laid = [];
+      for (var lni = 0; lni < rawLines.length; lni++) {
+        var lineStr = rawLines[lni];
+        if (!lineStr) continue;
+        var lay = measureFontLine(sFont, lineStr, rSX, rSY);
+        var lx = aX;
+        if (st.align === "center") lx = aX - lay.advanceWidth * 0.5;
+        else if (st.align === "right") lx = aX - lay.advanceWidth;
+        var ly = baseY + lni * lineStep;
+        laid.push({ lay: lay, lx: lx, ly: ly });
+        var vw = lay.visualWidth != null ? lay.visualWidth : (lay.maxX - lay.minX);
+        var vh = lay.visualHeight != null ? lay.visualHeight : (lay.maxY - lay.minY);
+        if (vw > 0 || vh > 0) {
+          bMinX = Math.min(bMinX, lx + lay.minX);
+          bMinY = Math.min(bMinY, ly + lay.minY);
+          bMaxX = Math.max(bMaxX, lx + lay.maxX);
+          bMaxY = Math.max(bMaxY, ly + lay.maxY);
+        }
+      }
+      if (!(bMinX < bMaxX && bMinY < bMaxY)) {
+        var pw = 64 * scale, ph = 18 * scale;
+        var px = aX;
+        if (st.align === "center") px = aX - pw * 0.5;
+        else if (st.align === "right") px = aX - pw;
+        return { font: sFont, lines: laid, minX: px, minY: baseY - ph, maxX: px + pw, maxY: baseY, placeholder: true };
+      }
+      return { font: sFont, lines: laid, minX: bMinX, minY: bMinY, maxX: bMaxX, maxY: bMaxY, placeholder: false };
+    }
+
+    function drawDesignPlaceholder(ctx, x, y, w, h, label, color) {
+      var cw = Math.max(8, w);
+      var ch = Math.max(8, h);
+      ctx.save();
+      ctx.fillStyle = "rgba(15, 23, 42, 0.58)";
+      ctx.fillRect(x, y, cw, ch);
+      ctx.strokeStyle = color || "rgba(56, 189, 248, 0.72)";
+      ctx.lineWidth = 1.25;
+      ctx.setLineDash([4, 3]);
+      ctx.strokeRect(x + 0.5, y + 0.5, Math.max(2, cw - 1), Math.max(2, ch - 1));
+      ctx.setLineDash([]);
+      if (label && cw >= 24 && ch >= 14) {
+        ctx.fillStyle = color || "#7dd3fc";
+        ctx.font = "600 10px 'JetBrains Mono', monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(label.slice(0, 18), x + cw * 0.5, y + ch * 0.5);
+      }
+      ctx.restore();
+    }
+
+    function getHandlePoints(hb) {
+      var x0 = hb.x, y0 = hb.y, x1 = hb.x + hb.w, y1 = hb.y + hb.h;
+      var mx = (x0 + x1) * 0.5, my = (y0 + y1) * 0.5;
+      return [
+        { dir: "TL", cursor: "nwse-resize", x: x0, y: y0 },
+        { dir: "T",  cursor: "ns-resize",   x: mx, y: y0 },
+        { dir: "TR", cursor: "nesw-resize", x: x1, y: y0 },
+        { dir: "R",  cursor: "ew-resize",   x: x1, y: my },
+        { dir: "BR", cursor: "nwse-resize", x: x1, y: y1 },
+        { dir: "B",  cursor: "ns-resize",   x: mx, y: y1 },
+        { dir: "BL", cursor: "nesw-resize", x: x0, y: y1 },
+        { dir: "L",  cursor: "ew-resize",   x: x0, y: my }
+      ];
+    }
+
     function render(ctx, viewW, viewH, tSec, dt, opts) {
       opts = opts || {};
       if (!doc) return null;
       var cfg = assetStore.getMenuCfg() || P().defaultMenuCfg();
       var forcedState = opts.forcedState || "auto";
       var showUnreg = !!opts.showUnregOnly;
+      var designMode = !!opts.designMode;
       var zoom = opts.zoom != null ? opts.zoom : 1;
       var panX = opts.panX || 0;
       var panY = opts.panY || 0;
       var gridStep = opts.gridStep || 0;
       var showBounds = !!opts.showBounds;
       var selected = opts.selected || null;
+      var selection = Array.isArray(opts.selection) ? opts.selection : (selected ? [selected] : []);
       var transparentBg = !!opts.transparentBg;
 
       var fitScale = Math.min(viewW / GAME_W, viewH / GAME_H);
@@ -1436,7 +1520,7 @@
 
       var clickedTarget = null;
       if (!opts.offscreen) {
-        clickedTarget = updateInteraction(dt, opts.input, areaX, areaY, scale, cfg, forcedState);
+        clickedTarget = updateInteraction(dt, opts.input, areaX, areaY, scale, cfg, forcedState, designMode);
       } else {
         syncArrays(false);
       }
@@ -1488,7 +1572,7 @@
         var iy1 = Math.round(sy0 + imgItem.height * vr * scale);
         var iw = ix1 - ix0;
         var ih = iy1 - iy0;
-        var tex = assetStore.getTexture(imgItem.texturePath);
+        var tex = imgItem.texturePath ? assetStore.getTexture(imgItem.texturePath) : null;
         if (tex && tex.ready && tex.canvas && iw > 0 && ih > 0) {
           if (imgItem.horzFlip || imgItem.vertFlip) {
             drawImageFlipped(ctx, tex.canvas, ix0, iy0, iw, ih, imgItem.horzFlip, imgItem.vertFlip);
@@ -1509,8 +1593,10 @@
           } else {
             ctx.drawImage(tex.canvas, ix0, iy0, iw, ih);
           }
+        } else if (designMode) {
+          drawDesignPlaceholder(ctx, ix0, iy0, Math.max(24 * scale, iw), Math.max(24 * scale, ih), baseName(imgItem.texturePath) || "IMAGE", "#f59e0b");
         }
-        pushHit("image", ii, ix0, iy0, Math.max(4, iw), Math.max(4, ih), baseName(imgItem.texturePath), imgItem);
+        pushHit("image", ii, ix0, iy0, Math.max(8, iw), Math.max(8, ih), baseName(imgItem.texturePath) || "image", imgItem);
       }
 
       // Layer 2: $images_anim
@@ -1518,17 +1604,24 @@
         if (isHidden("anim", ai)) continue;
         var anim = doc.animatedImages[ai];
         if (anim.unregOnly && !showUnreg) continue;
-        if (!anim.texturePaths.length || anim.width <= 0 || anim.height <= 0) continue;
+        if (!designMode && (!anim.texturePaths.length || anim.width <= 0 || anim.height <= 0)) continue;
         var ax0 = Math.floor(toSX(anim.x));
         var ay0 = Math.floor(toSY(anim.y));
-        var aw = anim.width * scale;
-        var ah = anim.height * scale;
-        var frIdx = Math.floor(tSec * Math.max(1, anim.fps)) % anim.texturePaths.length;
-        var atex = assetStore.getTexture(anim.texturePaths[frIdx]);
-        if (atex && atex.ready && atex.canvas) {
-          ctx.drawImage(atex.canvas, ax0, ay0, aw, ah);
+        var aw = Math.max(designMode ? 24 * scale : 0, anim.width * scale);
+        var ah = Math.max(designMode ? 24 * scale : 0, anim.height * scale);
+        var drewAnim = false;
+        if (anim.texturePaths.length > 0 && anim.width > 0 && anim.height > 0) {
+          var frIdx = Math.floor(tSec * Math.max(1, anim.fps)) % anim.texturePaths.length;
+          var atex = assetStore.getTexture(anim.texturePaths[frIdx]);
+          if (atex && atex.ready && atex.canvas) {
+            ctx.drawImage(atex.canvas, ax0, ay0, aw, ah);
+            drewAnim = true;
+          }
         }
-        pushHit("anim", ai, ax0, ay0, aw, ah, anim.id, anim);
+        if (!drewAnim && designMode) {
+          drawDesignPlaceholder(ctx, ax0, ay0, aw, ah, anim.id || "ANIM", "#a78bfa");
+        }
+        pushHit("anim", ai, ax0, ay0, Math.max(8, aw), Math.max(8, ah), anim.id, anim);
       }
 
       // Layer 3: Selection highlight rect ($item_rect / $cursor_ctrl)
@@ -1549,34 +1642,20 @@
         if (isHidden("static", sti)) continue;
         var st = doc.statics[sti];
         if (st.unregOnly && !showUnreg) continue;
-        var sFont = assetStore.getFont(st.fontId || "default");
-        if (!sFont) continue;
-        var rSX = scale * st.fontScaleX;
-        var rSY = scale * st.fontScaleY;
-        var lineStep = (-st.lineHeight > 0 ? -st.lineHeight : 16) * scale;
-        var aX = toSX(st.x);
-        var baseY = toSY(st.y);
-        var rawLines = st.text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
-        var bMinX = Infinity, bMinY = Infinity, bMaxX = -Infinity, bMaxY = -Infinity;
+        var sm = measureStaticMetrics(st, st.x, st.y, st.fontScaleX, st.fontScaleY, areaX, areaY, scale);
+        if (!sm) continue;
         var rgba = [st.colorR, st.colorG, st.colorB, st.colorA];
-        for (var lni = 0; lni < rawLines.length; lni++) {
-          var lineStr = rawLines[lni];
-          if (!lineStr) continue;
-          var lay = measureFontLine(sFont, lineStr, rSX, rSY);
-          var lx = aX;
-          if (st.align === "center") lx = aX - lay.advanceWidth * 0.5;
-          else if (st.align === "right") lx = aX - lay.advanceWidth;
-          var ly = baseY + lni * lineStep;
-          drawFontLayout(ctx, sFont, lay, Math.floor(lx), Math.floor(ly), rgba, assetStore);
-          if (lay.width > 0 || lay.height > 0) {
-            bMinX = Math.min(bMinX, lx + lay.minX);
-            bMinY = Math.min(bMinY, ly + lay.minY);
-            bMaxX = Math.max(bMaxX, lx + lay.maxX);
-            bMaxY = Math.max(bMaxY, ly + lay.maxY);
+        if (sm.font && sm.lines.length) {
+          for (var lni = 0; lni < sm.lines.length; lni++) {
+            var sln = sm.lines[lni];
+            drawFontLayout(ctx, sm.font, sln.lay, Math.floor(sln.lx), Math.floor(sln.ly), rgba, assetStore);
           }
+        } else if (designMode) {
+          drawDesignPlaceholder(ctx, sm.minX, sm.minY, sm.maxX - sm.minX, sm.maxY - sm.minY, "TEXT", "#38bdf8");
         }
-        if (bMinX < bMaxX && bMinY < bMaxY) {
-          pushHit("static", sti, bMinX, bMinY, bMaxX - bMinX, bMaxY - bMinY, st.text.trim().split("\n")[0].slice(0, 28), st);
+        if (sm.maxX > sm.minX && sm.maxY > sm.minY) {
+          var stLbl = (st.text || "").trim().split("\n")[0].slice(0, 28) || "static";
+          pushHit("static", sti, sm.minX, sm.minY, sm.maxX - sm.minX, sm.maxY - sm.minY, stLbl, st);
         }
       }
 
@@ -1678,6 +1757,8 @@
           ctx.globalAlpha *= lerp(cp[3], ct[3], actFade);
           ctx.drawImage(cImg, ccx - dw * 0.5, ccy - dh * 0.5, dw, dh);
           ctx.restore();
+        } else if (designMode) {
+          drawDesignPlaceholder(ctx, cr.x, cr.y, Math.max(24 * scale, cr.w), Math.max(24 * scale, cr.h), cb.id || "CASTLE", "#f59e0b");
         }
 
         if (closed && cb.imgDisabled && cb.doorSize[0] > 0 && cb.doorSize[1] > 0) {
@@ -1721,7 +1802,7 @@
           for (var vi = 0; vi < visibleModels.length; vi++) {
             var idx = visibleModels[vi];
             var mItem = doc.models[idx];
-            var mdl = assetStore.getModel(mItem.modelPath);
+            var mdl = mItem.modelPath ? assetStore.getModel(mItem.modelPath) : null;
             var rot;
             if (mItem.hasAxis) {
               rot = matRotationAxis(mItem.axisX, mItem.axisY, mItem.axisZ, Math.sin(tSec * mItem.aspeed) * mItem.aamp);
@@ -1747,20 +1828,23 @@
               fLo = fHi = mItem.frame;
             }
 
-            var texRel = mItem.texPath || (resIdx ? resIdx.resolveTextureForModel(mItem.modelPath, "") : "");
+            var texRel = mItem.texPath || (mItem.modelPath && resIdx ? resIdx.resolveTextureForModel(mItem.modelPath, "") : "");
             var mTex = texRel ? assetStore.getTexture(texRel) : null;
             if (glR.available && mdl) {
               glR.drawModel(mdl, proj, world, mTex, [1, 1, 1, 1], fLo, fHi, fLerp, 1.05);
             }
 
-            // Projected screen hit box for outliner / bounds
+            // Projected screen hit box for outliner / bounds / design handles
             var depth = Math.max(MENU_NEAR_Z, -mItem.posZ);
             var pxPerUnit = (MENU_FOCAL * scale) / depth;
             var mcx = areaX + GAME_W * 0.5 * scale + (mItem.posX / depth) * MENU_FOCAL * scale;
             var mcy = areaY + GAME_H * 0.5 * scale - (mItem.posY / depth) * MENU_FOCAL * scale;
-            var rad = (mdl && mdl.bounds && mdl.bounds.valid) ? mdl.bounds.radius : 0.25;
-            var halfPx = Math.max(16 * scale, rad * pxPerUnit);
-            pushHit("model", idx, mcx - halfPx, mcy - halfPx, halfPx * 2, halfPx * 2, baseName(mItem.modelPath), mItem);
+            var rad = (mdl && mdl.bounds && mdl.bounds.valid) ? mdl.bounds.radius : 0.35;
+            var halfPx = Math.max(20 * scale, rad * pxPerUnit);
+            if (!mdl && designMode) {
+              drawDesignPlaceholder(ctx, mcx - halfPx, mcy - halfPx, halfPx * 2, halfPx * 2, baseName(mItem.modelPath) || "3D MODEL", "#34d399");
+            }
+            pushHit("model", idx, mcx - halfPx, mcy - halfPx, halfPx * 2, halfPx * 2, baseName(mItem.modelPath) || "model", mItem);
           }
 
           if (glR.available) {
@@ -1914,6 +1998,8 @@
             ctx.globalAlpha *= iRgba[3];
             drawImageFlipped(ctx, bImg, bcx - bdw * 0.5, bcy - bdh * 0.5, bdw, bdh, btn.imgHorzFlip, false);
             ctx.restore();
+          } else if (designMode) {
+            drawDesignPlaceholder(ctx, br.x, br.y, Math.max(24 * scale, br.w), Math.max(24 * scale, br.h), btn.id || "IMG BTN", "#60a5fa");
           }
         } else if (btn.isHotkeyButton) {
           if (lfL && lfL.ready && lfT && lfT.ready && lfR && lfR.ready && br.w > 0 && br.h > 0) {
@@ -1977,8 +2063,8 @@
             if (hw <= 0 || hh <= 0) {
               hx = btx + btLay.minX;
               hy = bty + btLay.minY;
-              hw = btLay.width;
-              hh = btLay.height;
+              hw = btLay.visualWidth != null ? btLay.visualWidth : (btLay.maxX - btLay.minX);
+              hh = btLay.visualHeight != null ? btLay.visualHeight : (btLay.maxY - btLay.minY);
             }
           }
         }
@@ -2055,44 +2141,143 @@
         drawFontLayout(ctx, defFont, hLay, hX, hY, hRgba, assetStore);
       }
 
-      // Optional Bounds & Selection Overlays
-      if (showBounds || selected) {
-        ctx.save();
-        for (var hi = 0; hi < hitBoxes.length; hi++) {
-          var hb = hitBoxes[hi];
-          var isSel = !!(selected && selected.type === hb.type && selected.index === hb.index);
-          if (!showBounds && !isSel) continue;
-          ctx.strokeStyle = isSel ? "#38bdf8" : "rgba(148,163,184,0.38)";
-          ctx.lineWidth = isSel ? 2 : 1;
-          ctx.setLineDash(isSel ? [] : [3, 3]);
-          ctx.strokeRect(hb.x + 0.5, hb.y + 0.5, Math.max(2, hb.w - 1), Math.max(2, hb.h - 1));
-          if (isSel) {
-            ctx.fillStyle = "rgba(56,189,248,0.12)";
-            ctx.fillRect(hb.x, hb.y, hb.w, hb.h);
-            var tag = hb.type.toUpperCase() + (hb.label ? (": " + hb.label) : "");
-            ctx.font = "600 10px 'JetBrains Mono', monospace";
-            var tw = ctx.measureText(tag).width + 10;
-            var ty = Math.max(areaY + 2, hb.y - 18);
-            ctx.fillStyle = "rgba(12,20,38,0.92)";
-            ctx.fillRect(hb.x, ty, tw, 16);
-            ctx.fillStyle = "#7dd3fc";
-            ctx.textBaseline = "middle";
-            ctx.fillText(tag, hb.x + 5, ty + 8);
-          }
-        }
-        ctx.restore();
-      }
-
       ctx.restore(); // pop clip
 
       if (gridStep > 0 || !transparentBg) {
         drawGameAreaGrid(ctx, areaX, areaY, scale, gridStep);
       }
 
+      // Smart alignment guides (Design Mode)
+      if (designMode && opts.guides && opts.guides.length) {
+        ctx.save();
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 3]);
+        ctx.font = "600 9.5px 'JetBrains Mono', monospace";
+        for (var gi = 0; gi < opts.guides.length; gi++) {
+          var gd = opts.guides[gi];
+          ctx.strokeStyle = gd.center ? "rgba(244, 114, 182, 0.85)" : "rgba(56, 189, 248, 0.8)";
+          if (gd.axis === "x") {
+            var gxS = Math.round(toSX(gd.pos)) + 0.5;
+            ctx.beginPath(); ctx.moveTo(gxS, areaY); ctx.lineTo(gxS, areaY + areaH); ctx.stroke();
+          } else {
+            var gyS = Math.round(toSY(gd.pos)) + 0.5;
+            ctx.beginPath(); ctx.moveTo(areaX, gyS); ctx.lineTo(areaX + areaW, gyS); ctx.stroke();
+          }
+        }
+        ctx.restore();
+      }
+
+      // Bounds, multi-selection, and 8-point resize handles (drawn outside clip so edge handles stay visible)
+      var selLookup = Object.create(null);
+      for (var si3 = 0; si3 < selection.length; si3++) {
+        var sRef = selection[si3];
+        if (sRef) selLookup[sRef.type + ":" + sRef.index] = true;
+      }
+      var activeHandles = null;
+      if (showBounds || selection.length > 0) {
+        ctx.save();
+        for (var hi = 0; hi < hitBoxes.length; hi++) {
+          var hb = hitBoxes[hi];
+          var isSelectedAny = !!selLookup[hb.type + ":" + hb.index];
+          var isPrimary = !!(selected && selected.type === hb.type && selected.index === hb.index);
+          if (!showBounds && !isSelectedAny) continue;
+
+          if (isPrimary) {
+            ctx.strokeStyle = "#38bdf8";
+            ctx.lineWidth = 2;
+            ctx.setLineDash([]);
+          } else if (isSelectedAny) {
+            ctx.strokeStyle = "#22c55e";
+            ctx.lineWidth = 1.6;
+            ctx.setLineDash([]);
+          } else {
+            ctx.strokeStyle = "rgba(148,163,184,0.38)";
+            ctx.lineWidth = 1;
+            ctx.setLineDash([3, 3]);
+          }
+          ctx.strokeRect(hb.x + 0.5, hb.y + 0.5, Math.max(2, hb.w - 1), Math.max(2, hb.h - 1));
+
+          if (isSelectedAny) {
+            ctx.fillStyle = isPrimary ? "rgba(56,189,248,0.10)" : "rgba(34,197,94,0.09)";
+            ctx.fillRect(hb.x, hb.y, hb.w, hb.h);
+          }
+
+          if (isPrimary) {
+            var tag = hb.type.toUpperCase() + (hb.label ? (": " + hb.label) : "");
+            if (selection.length > 1) tag += "  (+" + (selection.length - 1) + ")";
+            ctx.font = "600 10px 'JetBrains Mono', monospace";
+            var tw = ctx.measureText(tag).width + 10;
+            var ty = Math.max(4, hb.y - 20);
+            ctx.fillStyle = "rgba(10,18,34,0.92)";
+            ctx.fillRect(hb.x, ty, tw, 16);
+            ctx.strokeStyle = "rgba(56,189,248,0.55)";
+            ctx.lineWidth = 1;
+            ctx.setLineDash([]);
+            ctx.strokeRect(hb.x + 0.5, ty + 0.5, tw - 1, 15);
+            ctx.fillStyle = "#7dd3fc";
+            ctx.textAlign = "left";
+            ctx.textBaseline = "middle";
+            ctx.fillText(tag, hb.x + 5, ty + 8);
+
+            if (designMode && selection.length === 1 && hb.type !== "table") {
+              activeHandles = getHandlePoints(hb);
+              for (var hpi = 0; hpi < activeHandles.length; hpi++) {
+                var hp = activeHandles[hpi];
+                ctx.beginPath();
+                ctx.arc(hp.x, hp.y, 4.2, 0, Math.PI * 2);
+                ctx.fillStyle = "#f8fafc";
+                ctx.fill();
+                ctx.lineWidth = 1.5;
+                ctx.strokeStyle = "#0284c7";
+                ctx.stroke();
+              }
+            }
+          }
+        }
+        ctx.restore();
+      }
+
+      // Marquee selection rectangle
+      if (designMode && opts.marquee) {
+        var mq = opts.marquee;
+        var mx0 = Math.min(mq.x0, mq.x1), my0 = Math.min(mq.y0, mq.y1);
+        var mw = Math.abs(mq.x1 - mq.x0), mh = Math.abs(mq.y1 - mq.y0);
+        ctx.save();
+        ctx.fillStyle = "rgba(56, 189, 248, 0.14)";
+        ctx.strokeStyle = "rgba(56, 189, 248, 0.85)";
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([4, 3]);
+        ctx.fillRect(mx0, my0, mw, mh);
+        ctx.strokeRect(mx0 + 0.5, my0 + 0.5, Math.max(1, mw - 1), Math.max(1, mh - 1));
+        ctx.restore();
+      }
+
+      // Floating drag / resize HUD pill
+      if (designMode && opts.hudText) {
+        ctx.save();
+        ctx.font = "600 10.5px 'JetBrains Mono', monospace";
+        var htw = ctx.measureText(opts.hudText).width + 14;
+        var hxP = clamp((opts.hudX || 0) + 14, 6, Math.max(6, viewW - htw - 6));
+        var hyP = clamp((opts.hudY || 0) + 14, 6, Math.max(6, viewH - 26));
+        ctx.fillStyle = "rgba(10, 18, 34, 0.94)";
+        ctx.strokeStyle = "rgba(56, 189, 248, 0.65)";
+        ctx.lineWidth = 1;
+        ctx.fillRect(hxP, hyP, htw, 20);
+        ctx.strokeRect(hxP + 0.5, hyP + 0.5, htw - 1, 19);
+        ctx.fillStyle = "#e0f2fe";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(opts.hudText, hxP + 7, hyP + 10);
+        ctx.restore();
+      }
+
       lastLayout.areaX = areaX;
       lastLayout.areaY = areaY;
+      lastLayout.areaW = areaW;
+      lastLayout.areaH = areaH;
       lastLayout.scale = scale;
       lastLayout.hitBoxes = hitBoxes;
+      lastLayout.activeHandles = activeHandles;
 
       return {
         areaX: areaX,
@@ -2106,7 +2291,6 @@
 
     function hitTest(cssX, cssY) {
       var list = lastLayout.hitBoxes;
-      // Top-most first (reverse draw order); prefer interactive controls over full-screen backgrounds
       for (var i = list.length - 1; i >= 0; i--) {
         var h = list[i];
         if (cssX >= h.x && cssX <= h.x + h.w && cssY >= h.y && cssY <= h.y + h.h) {
@@ -2114,6 +2298,67 @@
         }
       }
       return null;
+    }
+
+    function hitTestAll(cssX, cssY) {
+      var list = lastLayout.hitBoxes;
+      var out = [];
+      for (var i = list.length - 1; i >= 0; i--) {
+        var h = list[i];
+        if (cssX >= h.x && cssX <= h.x + h.w && cssY >= h.y && cssY <= h.y + h.h) {
+          out.push(h);
+        }
+      }
+      return out;
+    }
+
+    function hitTestRect(x0, y0, x1, y1) {
+      var rx0 = Math.min(x0, x1), ry0 = Math.min(y0, y1);
+      var rx1 = Math.max(x0, x1), ry1 = Math.max(y0, y1);
+      var list = lastLayout.hitBoxes;
+      var out = [];
+      for (var i = 0; i < list.length; i++) {
+        var h = list[i];
+        if (h.x + h.w >= rx0 && h.x <= rx1 && h.y + h.h >= ry0 && h.y <= ry1) {
+          out.push({ type: h.type, index: h.index, hit: h });
+        }
+      }
+      return out;
+    }
+
+    function hitTestHandle(cssX, cssY) {
+      var hs = lastLayout.activeHandles;
+      if (!hs) return null;
+      var r = 9;
+      for (var i = 0; i < hs.length; i++) {
+        if (Math.abs(cssX - hs[i].x) <= r && Math.abs(cssY - hs[i].y) <= r) {
+          return hs[i];
+        }
+      }
+      return null;
+    }
+
+    function getHitBox(type, index) {
+      var list = lastLayout.hitBoxes;
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].type === type && list[i].index === index) return list[i];
+      }
+      return null;
+    }
+
+    function projectModelPoint(x, y, z) {
+      var depth = Math.max(MENU_NEAR_Z, -z);
+      var s = lastLayout.scale || 1;
+      return {
+        x: lastLayout.areaX + GAME_W * 0.5 * s + (x / depth) * MENU_FOCAL * s,
+        y: lastLayout.areaY + GAME_H * 0.5 * s - (y / depth) * MENU_FOCAL * s,
+        depth: depth
+      };
+    }
+
+    function measureStaticBox(index, posX, posY, sx, sy) {
+      if (!doc || !doc.statics[index]) return null;
+      return measureStaticMetrics(doc.statics[index], posX, posY, sx, sy, lastLayout.areaX, lastLayout.areaY, lastLayout.scale || 1);
     }
 
     function screenToGame(cssX, cssY) {
@@ -2131,6 +2376,13 @@
       load: load,
       render: render,
       hitTest: hitTest,
+      hitTestAll: hitTestAll,
+      hitTestRect: hitTestRect,
+      hitTestHandle: hitTestHandle,
+      getHitBox: getHitBox,
+      getLayout: function () { return lastLayout; },
+      projectModelPoint: projectModelPoint,
+      measureStaticBox: measureStaticBox,
       screenToGame: screenToGame,
       isHidden: isHidden,
       setHidden: setHidden,
@@ -2536,6 +2788,8 @@
   win.AzMenuRender = {
     GAME_W: GAME_W,
     GAME_H: GAME_H,
+    MENU_FOCAL: MENU_FOCAL,
+    MENU_NEAR_Z: MENU_NEAR_Z,
     createAssetStore: createAssetStore,
     createMenuPreviewSession: createMenuPreviewSession,
     renderBonusPreview: renderBonusPreview,
