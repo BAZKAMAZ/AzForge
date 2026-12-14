@@ -2019,7 +2019,8 @@
   }
 
   /* ========================================================================
-   * 2. RESOURCE PREVIEW VIEWER (bonus_res.txt / monster_res.txt / castles_list.txt)
+   * 2. RESOURCE EDITOR (bonus_res.txt / monster_res.txt / castles_list.txt)
+   * Reuses AzMenuEdit + AzMenuInspector + existing Texture/MMD/Audio/Level editors.
    * ======================================================================== */
   function renderResourceViewer(box, ctx) {
     if (!P() || !R()) return false;
@@ -2032,12 +2033,26 @@
     var lastTs = 0;
     var elapsedSec = 0;
 
+    var showLeft = true;
+    var showRight = true;
     var thumbsDirty = true;
     var assetStore = R().createAssetStore(function () {
       thumbsDirty = true;
+      if (inspectorCtrl) inspectorCtrl.refreshThumbs(assetStore);
     });
+
+    var currentText = "";
+    var savedText = "";
+    var dirty = !!ctx.dirty;
+    var suppressHostTextUpdate = false;
+    var undoStack = [];
+    var redoStack = [];
+    var MAX_UNDO = 100;
+
     var parsed = null;
+    var activeSection = "entry"; // "entry" | "bonus_fx" | "bonus_chain" | "die_blast"
     var activeIdx = 0;
+    var selectedImgIdx = -1;     // active $image index inside castle $images
     var listFilter = "";
 
     var defaultYaw = kind === "monsters" ? 0.28 : 0.4;
@@ -2057,11 +2072,19 @@
       dieActive: false,
       dieClock: 0,
       dieMaxLife: 1,
-      particles: []
+      particles: [],
+      showGrid: false,
+      showBounds: false
     };
     var drag = null;
+    var castleLayout = null;
+    var castleDrag = null;
+    var castleHud = null;
+    var inspectorCtrl = null;
 
     var badgeMap = { bonuses: "BONUS", monsters: "MOB", castles: "CASTLE" };
+    var addLabelRu = kind === "bonuses" ? "Бонус" : (kind === "monsters" ? "Монстр" : "Замок");
+    var addLabelEn = kind === "bonuses" ? "Bonus" : (kind === "monsters" ? "Monster" : "Castle");
 
     box.innerHTML =
       '<div class="azce-root azmn-root">' +
@@ -2074,6 +2097,9 @@
             '<div class="azce-meta-row" data-rv="meta"></div>' +
           "</div>" +
           '<div class="azce-head-actions">' +
+            '<button type="button" class="azce-btn" data-rv-act="undo" data-rv="btn-undo" disabled title="' + esc(T("Отменить (Ctrl+Z)", "Undo (Ctrl+Z)")) + '">' + iconSvg("undo", 12) + "</button>" +
+            '<button type="button" class="azce-btn" data-rv-act="redo" data-rv="btn-redo" disabled title="' + esc(T("Повторить (Ctrl+Y)", "Redo (Ctrl+Y)")) + '">' + iconSvg("redo", 12) + "</button>" +
+            (typeof ctx.saveText === "function" ? '<button type="button" class="azce-btn" data-rv-act="save" data-rv="btn-save" title="' + esc(T("Сохранить (Ctrl+S)", "Save (Ctrl+S)")) + '">' + iconSvg("save", 12) + "<span>" + esc(T("Сохранить", "Save")) + "</span></button>" : "") +
             '<button type="button" class="azce-btn" data-rv-act="reload" title="' + esc(T("Перечитать", "Reload")) + '">↻</button>' +
             (ctx.onCopyToResmod ? '<button type="button" class="azce-btn" data-rv-act="resmod">→ resmod/</button>' : "") +
             '<button type="button" class="azce-btn" data-rv-act="download">↓</button>' +
@@ -2082,7 +2108,7 @@
         "</div>" +
         '<div class="azmn-toolbar" data-rv="toolbar"></div>' +
         '<div class="azmn-body">' +
-          '<aside class="azmn-rail azmn-rail-l">' +
+          '<aside class="azmn-rail azmn-rail-l" data-rv="rail-l">' +
             '<div class="azmn-rail-head">' +
               '<input type="search" class="azmn-search" data-rv="search" placeholder="' + esc(T("Поиск...", "Filter...")) + '" autocomplete="off" spellcheck="false">' +
             "</div>" +
@@ -2091,31 +2117,200 @@
           '<div class="azmn-stage">' +
             '<canvas class="azmn-canvas" data-rv="canvas"></canvas>' +
           "</div>" +
-          '<aside class="azmn-rail azmn-rail-r">' +
+          '<aside class="azmn-rail azmn-rail-r" data-rv="rail-r">' +
             '<div class="azmn-inspector" data-rv="inspector"></div>' +
           "</aside>" +
+        "</div>" +
+        '<div class="azmn-status">' +
+          '<span data-rv="st-coords">' + (kind === "castles" ? "X: — · Y: —" : "3D Studio") + "</span>" +
+          '<span class="azmn-st-sep">·</span>' +
+          '<span data-rv="st-sel"></span>' +
+          '<span class="azmn-st-spacer"></span>' +
+          '<span>' + (kind === "castles" ? "640×480" : "WebGL · MMD") + "</span>" +
         "</div>" +
       "</div>";
 
     var elMeta = box.querySelector('[data-rv="meta"]');
     var elBar = box.querySelector('[data-rv="toolbar"]');
+    var elRailL = box.querySelector('[data-rv="rail-l"]');
+    var elRailR = box.querySelector('[data-rv="rail-r"]');
     var elSearch = box.querySelector('[data-rv="search"]');
     var elList = box.querySelector('[data-rv="list"]');
     var elCanvas = box.querySelector('[data-rv="canvas"]');
     var elInspector = box.querySelector('[data-rv="inspector"]');
+    var elBtnUndo = box.querySelector('[data-rv="btn-undo"]');
+    var elBtnRedo = box.querySelector('[data-rv="btn-redo"]');
+    var elBtnSave = box.querySelector('[data-rv="btn-save"]');
+    var elStCoords = box.querySelector('[data-rv="st-coords"]');
+    var elStSel = box.querySelector('[data-rv="st-sel"]');
 
     function getEntries() { return parsed ? parsed.entries : []; }
     function getActiveEntry() {
       var list = getEntries();
       if (!list.length) return null;
-      if (activeIdx < 0 || activeIdx >= list.length) activeIdx = 0;
+      if (activeIdx < 0 || activeIdx >= list.length) activeIdx = Math.max(0, list.length - 1);
       return list[activeIdx];
+    }
+
+    function syncUndoSaveUi() {
+      if (elBtnUndo) elBtnUndo.disabled = undoStack.length === 0;
+      if (elBtnRedo) elBtnRedo.disabled = redoStack.length === 0;
+      if (elBtnSave) elBtnSave.classList.toggle("is-dirty", dirty);
+    }
+
+    function syncStatus() {
+      if (!elStSel) return;
+      if (activeSection !== "entry") {
+        elStSel.textContent = "$" + activeSection;
+        return;
+      }
+      var e = getActiveEntry();
+      if (!e) {
+        elStSel.textContent = T("Список пуст", "Empty list");
+        return;
+      }
+      var lbl = kind === "bonuses" ? (e.displayName || e.name) : e.name;
+      if (kind === "castles" && selectedImgIdx >= 0 && e.images[selectedImgIdx]) {
+        var im = e.images[selectedImgIdx];
+        elStSel.textContent = lbl + " · $image #" + selectedImgIdx + " (" + (P().baseName(im.textureRel) || "empty") + ") · " + T("Тяни — двигать · Стрелки — сдвиг", "Drag to move · Arrows nudge");
+      } else {
+        elStSel.textContent = badgeMap[kind] + " #" + activeIdx + " — " + lbl + (e.src ? (" · L" + e.src.line) : "");
+      }
+    }
+
+    function pushTextToHost(nextText) {
+      currentText = nextText;
+      if (typeof ctx.setText === "function") {
+        suppressHostTextUpdate = true;
+        try { ctx.setText(nextText); } finally { suppressHostTextUpdate = false; }
+      }
+    }
+
+    function doSave() {
+      if (typeof ctx.saveText !== "function") return Promise.resolve(false);
+      return Promise.resolve(ctx.saveText()).then(function (ok) {
+        if (ok && !disposed) {
+          savedText = currentText;
+          dirty = false;
+          syncUndoSaveUi();
+        }
+        return !!ok;
+      });
+    }
+
+    function commitText(nextText, opts) {
+      opts = opts || {};
+      if (nextText == null || nextText === currentText) return false;
+      if (!opts.skipUndo) {
+        undoStack.push({
+          text: currentText,
+          section: activeSection,
+          index: activeIdx,
+          imgIdx: selectedImgIdx
+        });
+        if (undoStack.length > MAX_UNDO) undoStack.shift();
+        redoStack.length = 0;
+      }
+      dirty = (nextText !== savedText);
+      pushTextToHost(nextText);
+      if (opts.section !== undefined) activeSection = opts.section;
+      if (opts.index !== undefined) activeIdx = opts.index;
+      if (opts.imgIdx !== undefined) selectedImgIdx = opts.imgIdx;
+      parseAndRefresh(nextText, false);
+      return true;
+    }
+
+    function doUndo() {
+      if (!undoStack.length) return;
+      var snap = undoStack.pop();
+      redoStack.push({ text: currentText, section: activeSection, index: activeIdx, imgIdx: selectedImgIdx });
+      commitText(snap.text, { skipUndo: true, section: snap.section, index: snap.index, imgIdx: snap.imgIdx });
+    }
+
+    function doRedo() {
+      if (!redoStack.length) return;
+      var snap = redoStack.pop();
+      undoStack.push({ text: currentText, section: activeSection, index: activeIdx, imgIdx: selectedImgIdx });
+      commitText(snap.text, { skipUndo: true, section: snap.section, index: snap.index, imgIdx: snap.imgIdx });
+    }
+
+    function addEntry() {
+      if (!E()) return;
+      var r = E().addResourceEntry(currentText, kind, parsed);
+      if (r.changed) {
+        commitText(r.text, { section: "entry", index: r.nextIndex, imgIdx: kind === "castles" ? 0 : -1 });
+      }
+    }
+
+    function duplicateActive() {
+      if (!E() || activeSection !== "entry") return;
+      if (kind === "castles" && selectedImgIdx >= 0) {
+        var c = getActiveEntry();
+        var rc = E().duplicateCastleImage(currentText, c, selectedImgIdx, 16, -16);
+        if (rc.changed) commitText(rc.text, { imgIdx: rc.imgIndex });
+        return;
+      }
+      var r = E().duplicateResourceEntry(currentText, kind, parsed, activeIdx);
+      if (r.changed) commitText(r.text, { section: "entry", index: r.nextIndex, imgIdx: -1 });
+    }
+
+    function deleteActive() {
+      if (!E() || activeSection !== "entry") return;
+      if (kind === "castles" && selectedImgIdx >= 0) {
+        var c = getActiveEntry();
+        var rc = E().deleteCastleImage(currentText, c, selectedImgIdx);
+        if (rc.changed) commitText(rc.text, { imgIdx: rc.imgIndex });
+        return;
+      }
+      var r = E().deleteResourceEntry(currentText, kind, parsed, activeIdx);
+      if (r.changed) commitText(r.text, { section: "entry", index: r.nextIndex, imgIdx: -1 });
+    }
+
+    function reorderActive(delta) {
+      if (!E() || activeSection !== "entry") return;
+      var r = E().reorderResourceEntry(currentText, kind, parsed, activeIdx, delta);
+      if (r.changed) commitText(r.text, { section: "entry", index: r.nextIndex });
+    }
+
+    function applyAutoBbox() {
+      if (!E() || activeSection !== "entry") return;
+      var e = getActiveEntry();
+      if (!e || !e.src || !e.modelRel) return;
+      var mdl = assetStore.getModel(e.modelRel);
+      if (!mdl || !mdl.bounds || !mdl.bounds.valid) {
+        if (typeof ctx.onNotify === "function") {
+          ctx.onNotify(T("Модель не загружена", "Model unavailable"), e.modelRel, "warn");
+        }
+        return;
+      }
+      var mn = mdl.bounds.min, mx = mdl.bounds.max;
+      var res = E().applyBlockEdits(currentText, [{
+        span: e.src,
+        props: [
+          ["$bbox/$min", E().joinFloats([mn[0], mn[1], mn[2]], 3, 3)],
+          ["$bbox/$max", E().joinFloats([mx[0], mx[1], mx[2]], 3, 3)]
+        ]
+      }]);
+      if (res.changed) {
+        resState.showBbox = true;
+        commitText(res.text);
+      }
     }
 
     function renderToolbar() {
       var e = getActiveEntry();
+      var hasEntry = activeSection === "entry" && !!e;
+      var commonLeft =
+        '<button type="button" class="azce-btn' + (showLeft ? " is-active" : "") + '" data-rv-act="toggle-l" title="' + esc(T("Список записей", "Toggle list")) + '">' + iconSvg("railL", 13) + "</button>" +
+        '<button type="button" class="azce-btn' + (showRight ? " is-active" : "") + '" data-rv-act="toggle-r" title="' + esc(T("Свойства", "Toggle inspector")) + '">' + iconSvg("railR", 13) + "</button>" +
+        '<span class="azmn-sep"></span>' +
+        '<button type="button" class="azce-btn is-primary" data-rv-act="add" title="' + esc(T("Добавить новую запись", "Add new entry")) + '">' + iconSvg("plus", 12) + "<span>" + esc(T(addLabelRu, addLabelEn)) + "</span></button>" +
+        '<button type="button" class="azce-btn" data-rv-act="dup"' + (hasEntry ? "" : " disabled") + ' title="' + esc(T("Дублировать (Ctrl+D)", "Duplicate (Ctrl+D)")) + '">' + iconSvg("dup", 12) + "</button>" +
+        '<button type="button" class="azce-btn" data-rv-act="del"' + (hasEntry ? "" : " disabled") + ' title="' + esc(T("Удалить (Del)", "Delete (Del)")) + '">' + iconSvg("trash", 12) + "</button>" +
+        '<span class="azmn-sep"></span>';
+
       if (kind === "bonuses") {
-        elBar.innerHTML =
+        elBar.innerHTML = commonLeft +
           '<button type="button" class="azce-btn' + (resState.autoSpin ? " is-active" : "") + '" data-rv-opt="spin">' + esc(T("Вращение", "Auto Spin")) + "</button>" +
           '<button type="button" class="azce-btn' + (resState.showBbox ? " is-active" : "") + '" data-rv-opt="bbox">bbox</button>' +
           '<button type="button" class="azce-btn" data-rv-opt="reset">' + iconSvg("fit", 12) + "<span>" + esc(T("Сброс камеры", "Reset View")) + "</span></button>" +
@@ -2127,7 +2322,7 @@
           var isCur = !!(resState.activeClip && resState.activeClip.name === clips[ci].name);
           clipBtns += '<button type="button" class="azmn-seg-btn' + (isCur ? " active" : "") + '" data-rv-clip="' + ci + '">' + esc(clips[ci].name) + "</button>";
         }
-        elBar.innerHTML =
+        elBar.innerHTML = commonLeft +
           '<button type="button" class="azce-btn' + (resState.showBbox ? " is-active" : "") + '" data-rv-opt="bbox">bbox</button>' +
           '<button type="button" class="azce-btn' + (resState.showBbox2 ? " is-active" : "") + '" data-rv-opt="bbox2">bbox2</button>' +
           '<button type="button" class="azce-btn' + (resState.showObjBbox ? " is-active" : "") + '" data-rv-opt="obj_bbox">obj_bbox</button>' +
@@ -2140,9 +2335,12 @@
       } else {
         var lvls = (e && e.levels) ? e.levels : [];
         var chips = lvls.map(function (l) { return assetChipHtml(l, "LVL"); }).join(" ");
-        elBar.innerHTML =
-          '<span class="azmn-hint">' + esc(T("Уровни замка:", "Castle levels:")) + "</span> " +
-          (chips || '<span class="azmn-hint">—</span>');
+        elBar.innerHTML = commonLeft +
+          '<button type="button" class="azce-btn" data-rv-act="add-castle-img"' + (hasEntry ? "" : " disabled") + ' title="' + esc(T("Добавить слой $image в замок", "Add $image layer to castle")) + '">' + iconSvg("plus", 11) + "<span>" + esc(T("Картинка", "Image")) + "</span></button>" +
+          '<button type="button" class="azce-btn' + (resState.showGrid ? " is-active" : "") + '" data-rv-opt="grid" title="' + esc(T("Сетка", "Grid")) + '">' + iconSvg("grid", 12) + "</button>" +
+          '<button type="button" class="azce-btn' + (resState.showBounds ? " is-active" : "") + '" data-rv-opt="bounds">' + iconSvg("bounds", 12) + "<span>" + esc(T("Рамки", "Bounds")) + "</span></button>" +
+          '<span class="azmn-sep"></span>' +
+          (chips || '<span class="azmn-hint">' + esc(T("Кликни и тяни картинки на холсте", "Click & drag images on canvas")) + "</span>");
       }
     }
 
@@ -2153,12 +2351,28 @@
       var tw = isCastle ? 76 : 60;
       var th = isCastle ? 56 : 60;
       var html = "";
+
+      if (!q && kind === "bonuses" && parsed) {
+        if (parsed.bonusFx && parsed.bonusFx.src) {
+          html += '<button type="button" class="azmn-out-row is-header' + (activeSection === "bonus_fx" ? " is-sel" : "") + '" data-rv-sec="bonus_fx">' +
+            '<span class="azmn-out-tag">FX</span><span class="azmn-out-lbl">$bonus_fx</span></button>';
+        }
+        if (parsed.bonusChain && parsed.bonusChain.src) {
+          html += '<button type="button" class="azmn-out-row is-header' + (activeSection === "bonus_chain" ? " is-sel" : "") + '" data-rv-sec="bonus_chain">' +
+            '<span class="azmn-out-tag">CMB</span><span class="azmn-out-lbl">$bonus_chain</span></button>';
+        }
+      } else if (!q && kind === "monsters" && parsed && parsed.dieBlast && parsed.dieBlast.src) {
+        html += '<button type="button" class="azmn-out-row is-header' + (activeSection === "die_blast" ? " is-sel" : "") + '" data-rv-sec="die_blast">' +
+          '<span class="azmn-out-tag">FX</span><span class="azmn-out-lbl">$die_blast</span></button>';
+      }
+
       for (var i = 0; i < list.length; i++) {
         var e = list[i];
-        var lbl = e.name || ("#" + i);
-        if (q && lbl.toLowerCase().indexOf(q) === -1) continue;
+        var lbl = kind === "bonuses" ? (e.displayName || e.name || ("#" + i)) : (e.name || ("#" + i));
+        if (q && lbl.toLowerCase().indexOf(q) === -1 && (!e.name || e.name.toLowerCase().indexOf(q) === -1)) continue;
+        var isSel = activeSection === "entry" && i === activeIdx;
         html +=
-          '<button type="button" class="azmn-out-row is-thumb-row' + (i === activeIdx ? " is-sel" : "") + '" data-rv-pick="' + i + '">' +
+          '<button type="button" class="azmn-out-row is-thumb-row' + (isSel ? " is-sel" : "") + '" data-rv-pick="' + i + '">' +
             '<canvas class="azmn-thumb' + (isCastle ? " is-castle" : "") + '" width="' + tw + '" height="' + th + '" data-rv-thumb="' + i + '"></canvas>' +
             '<span class="azmn-out-lbl">' + esc(lbl) + "</span>" +
             (e.src ? '<span class="azmn-out-idx">L' + e.src.line + "</span>" : "") +
@@ -2172,7 +2386,7 @@
       if (!thumbsDirty || !elList) return;
       var list = getEntries();
       var canvases = elList.querySelectorAll("canvas[data-rv-thumb]");
-      var wantKey = kind + ":" + (resState.hardTex ? "H" : "E");
+      var wantKey = kind + ":" + (resState.hardTex ? "H" : "E") + ":" + currentText.length;
       var budget = 6;
       var anyPending = false;
       for (var i = 0; i < canvases.length; i++) {
@@ -2190,89 +2404,292 @@
       if (!anyPending) thumbsDirty = false;
     }
 
+    /* ---------- Shared Editable Resource Inspector ---------- */
+    inspectorCtrl = (INS() && typeof INS().createResourceInspector === "function")
+      ? INS().createResourceInspector(elInspector, {
+          onCommitProps: function (span, props) {
+            if (!E()) return;
+            var res = E().applyBlockEdits(currentText, [{ span: span, props: props }]);
+            if (res.changed) commitText(res.text);
+          },
+          onDeleteSpan: function (span) {
+            if (!E()) return;
+            var res = E().deleteSpanBlock(currentText, span);
+            if (res.changed) commitText(res.text);
+          },
+          onAction: function (act) {
+            if (act === "dup") duplicateActive();
+            else if (act === "del") deleteActive();
+            else if (act === "up") reorderActive(-1);
+            else if (act === "down") reorderActive(1);
+            else if (act === "auto-bbox") applyAutoBbox();
+            else if (act === "add-chain-sound" && parsed && parsed.bonusChain) {
+              var rs = E().addChainSubBlock(currentText, parsed.bonusChain, "sound");
+              if (rs.changed) commitText(rs.text);
+            } else if (act === "add-chain-msg" && parsed && parsed.bonusChain) {
+              var rm = E().addChainSubBlock(currentText, parsed.bonusChain, "message");
+              if (rm.changed) commitText(rm.text);
+            } else if (act === "add-castle-img" && kind === "castles") {
+              var c1 = getActiveEntry();
+              var ra = E().addCastleImage(currentText, c1, { x: 256, y: 470, w: 128, h: 128 });
+              if (ra.changed) commitText(ra.text, { imgIdx: ra.imgIndex });
+            } else if (act === "dup-castle-img" && kind === "castles" && selectedImgIdx >= 0) {
+              var c2 = getActiveEntry();
+              var rd = E().duplicateCastleImage(currentText, c2, selectedImgIdx, 16, -16);
+              if (rd.changed) commitText(rd.text, { imgIdx: rd.imgIndex });
+            }
+          },
+          onSetCastleTitle: function (nextTitle) {
+            if (!E() || kind !== "castles") return;
+            var r = E().setCastleTitle(currentText, getActiveEntry(), nextTitle);
+            if (r.changed) commitText(r.text);
+          },
+          onSetCastleLevels: function (levelsArr) {
+            if (!E() || kind !== "castles") return;
+            var r = E().setCastleLevels(currentText, getActiveEntry(), levelsArr);
+            if (r.changed) commitText(r.text);
+          },
+          onSelectCastleImage: function (imgIdx) {
+            selectedImgIdx = imgIdx;
+            renderInspector();
+            syncStatus();
+          },
+          onCastleImageAction: function (act, imgIdx) {
+            if (!E() || kind !== "castles") return;
+            var c = getActiveEntry();
+            if (act === "up") {
+              var ru = E().reorderCastleImage(currentText, c, imgIdx, -1);
+              if (ru.changed) commitText(ru.text, { imgIdx: ru.imgIndex });
+            } else if (act === "down") {
+              var rd = E().reorderCastleImage(currentText, c, imgIdx, 1);
+              if (rd.changed) commitText(rd.text, { imgIdx: rd.imgIndex });
+            } else if (act === "del") {
+              var rx = E().deleteCastleImage(currentText, c, imgIdx);
+              if (rx.changed) commitText(rx.text, { imgIdx: rx.imgIndex });
+            }
+          },
+          onJumpLine: function (lineNo) {
+            if (typeof ctx.onSwitchToCode === "function") ctx.onSwitchToCode(lineNo);
+          }
+        })
+      : null;
+
     function renderInspector() {
-      var e = getActiveEntry();
-      if (!e) { elInspector.innerHTML = ""; return; }
-      var ln = e.src ? e.src.line : 1;
-      var html =
-        '<div class="azmn-insp-head">' +
-          '<div>' +
-            '<div class="azmn-insp-type">' + badgeMap[kind] + " #" + activeIdx + "</div>" +
-            '<div class="azmn-insp-name">' + esc(e.name) + "</div>" +
-          "</div>" +
-          '<button type="button" class="azce-btn" data-jump-line="' + ln + '">' + iconSvg("code", 11) + "<span>L" + ln + "</span></button>" +
-        "</div>";
-
-      var rows = [];
-      if (kind === "bonuses") {
-        if (e.modelRel) rows.push({ k: "$model", html: assetChipHtml(e.modelRel, "MMD") });
-        if (e.textureRel) rows.push({ k: "$texture", html: assetChipHtml(e.textureRel, "TEX") });
-        if (e.iconRel) rows.push({ k: "$icon", html: assetChipHtml(e.iconRel, "ICON") });
-        if (e.soundRel) rows.push({ k: "$sound", html: assetChipHtml(e.soundRel, "WAV") });
-        if (e.cost) rows.push({ k: "$cost", val: fmt(e.cost, 0) });
-        if (e.hasGlow) rows.push({ k: "$glow_color", html: colorSwatchHtml(e.glow) });
-        if (e.hasBbox) rows.push({ k: "$bbox", val: e.bboxMin.map(fmt).join(" ") + " → " + e.bboxMax.map(fmt).join(" ") });
-        if (parsed.bonusFx && parsed.bonusFx.loaded) {
-          rows.push({ k: "FX Glow", html: assetChipHtml(parsed.bonusFx.glowTex, "FX") });
-          rows.push({ k: "FX Size / Rot", val: fmt(parsed.bonusFx.size) + " / " + fmt(parsed.bonusFx.rotSpeed) });
-        }
-      } else if (kind === "monsters") {
-        if (e.modelRel) rows.push({ k: "$model", html: assetChipHtml(e.modelRel, "MMD") });
-        if (e.texEasy) rows.push({ k: "$tex_easy", html: assetChipHtml(e.texEasy, "TEX") });
-        if (e.texHard) rows.push({ k: "$tex_hard", html: assetChipHtml(e.texHard, "HARD") });
-        if (e.animRel) rows.push({ k: "$animation", html: assetChipHtml(e.animRel, "ANIM") });
-        rows.push({ k: "$speed / up / vert", val: fmt(e.speed) + " / " + fmt(e.speedUp) + " / " + fmt(e.vertSpeed) });
-        if (e.hasPartColor) rows.push({ k: "$part_color", html: colorSwatchHtml(e.partColor) });
-        if (e.hasPartColorHard) rows.push({ k: "$part_color_hard", html: colorSwatchHtml(e.partColorHard) });
-        if (e.hasBbox) rows.push({ k: "$bbox", val: e.bboxMin.map(fmt).join(" ") + " → " + e.bboxMax.map(fmt).join(" ") });
-        if (e.hasBbox2) rows.push({ k: "$bbox2", val: e.bbox2Min.map(fmt).join(" ") + " → " + e.bbox2Max.map(fmt).join(" ") });
-        if (e.hasObjBbox) rows.push({ k: "$obj_bbox", val: e.objBboxMin.map(fmt).join(" ") + " → " + e.objBboxMax.map(fmt).join(" ") });
-        if (e.dieBlast && e.dieBlast.loaded) {
-          rows.push({ k: "$die_blast", val: e.dieBlast.count + " parts · spd " + fmt(e.dieBlast.speed) });
-          if (e.dieBlast.texture) rows.push({ k: "Blast Tex 1", html: assetChipHtml(e.dieBlast.texture, "FX") });
-          if (e.dieBlast.texture2) rows.push({ k: "Blast Tex 2", html: assetChipHtml(e.dieBlast.texture2, "FX") });
-        }
-      } else {
-        rows.push({ k: "$color", html: colorSwatchHtml(e.color) });
-        rows.push({ k: "$levels", html: e.levels.map(function (l) { return assetChipHtml(l, "LVL"); }).join(" ") });
-        rows.push({ k: "$images", val: String(e.images.length) });
-        for (var ii = 0; ii < e.images.length; ii++) {
-          var im = e.images[ii];
-          rows.push({
-            k: "Img #" + ii,
-            html: assetChipHtml(im.textureRel, "TEX") + ' <span class="azmn-mini-dim">' + fmt(im.pos[0], 0) + "," + fmt(im.pos[1], 0) + " " + fmt(im.size[0], 0) + "×" + fmt(im.size[1], 0) + "</span>"
-          });
-        }
-      }
-
-      html += buildPropRows(rows);
-      elInspector.innerHTML = html;
+      if (!inspectorCtrl) return;
+      inspectorCtrl.render({
+        kind: kind,
+        parsed: parsed,
+        section: activeSection,
+        entryIndex: activeIdx,
+        selectedImgIdx: selectedImgIdx,
+        editable: true,
+        assetStore: assetStore
+      });
     }
 
-    function loadData(text) {
-      if (kind === "bonuses") parsed = P().parseBonusRes(text);
-      else if (kind === "monsters") parsed = P().parseMonsterRes(text);
-      else parsed = P().parseCastles(text);
+    function parseAndRefresh(text, resetHistory) {
+      currentText = String(text || "");
+      if (resetHistory) {
+        savedText = currentText;
+        dirty = !!ctx.dirty;
+        undoStack.length = 0;
+        redoStack.length = 0;
+      } else {
+        dirty = (currentText !== savedText);
+      }
 
-      var cnt = getEntries().length;
+      if (kind === "bonuses") parsed = P().parseBonusRes(currentText);
+      else if (kind === "monsters") parsed = P().parseMonsterRes(currentText);
+      else parsed = P().parseCastles(currentText);
+
+      var list = getEntries();
+      if (activeIdx >= list.length) activeIdx = Math.max(0, list.length - 1);
+      if (kind === "castles") {
+        var curC = getActiveEntry();
+        if (!curC || selectedImgIdx >= curC.images.length) selectedImgIdx = -1;
+      } else {
+        selectedImgIdx = -1;
+      }
+
+      var cnt = list.length;
       elMeta.textContent = cnt + " " + (kind === "bonuses" ? T("бонусов", "bonuses") : (kind === "monsters" ? T("монстров", "monsters") : T("замков", "castles")));
       resState.activeClip = null;
       renderEntryList();
       renderToolbar();
       renderInspector();
+      syncStatus();
+      syncUndoSaveUi();
+    }
+
+    /* ---------- Canvas Interaction (3D Orbit OR Castle Image Drag/Resize) ---------- */
+    function hitCastleHandle(lx, ly) {
+      if (!castleLayout || !castleLayout.activeHandles) return null;
+      for (var i = 0; i < castleLayout.activeHandles.length; i++) {
+        var h = castleLayout.activeHandles[i];
+        if (Math.abs(lx - h.x) <= 9 && Math.abs(ly - h.y) <= 9) return h;
+      }
+      return null;
+    }
+
+    function hitCastleBox(lx, ly) {
+      if (!castleLayout || !castleLayout.hitBoxes) return -1;
+      for (var i = castleLayout.hitBoxes.length - 1; i >= 0; i--) {
+        var b = castleLayout.hitBoxes[i];
+        if (lx >= b.x && lx <= b.x + b.w && ly >= b.y && ly <= b.y + b.h) return b.index;
+      }
+      return -1;
     }
 
     elCanvas.addEventListener("pointerdown", function (ev) {
-      if (kind === "castles" || ev.button !== 0) return;
-      drag = { sx: ev.clientX, sy: ev.clientY, yaw: resState.yaw, pitch: resState.pitch };
-      elCanvas.setPointerCapture(ev.pointerId);
+      if (ev.button !== 0) return;
+      if (kind !== "castles") {
+        drag = { sx: ev.clientX, sy: ev.clientY, yaw: resState.yaw, pitch: resState.pitch };
+        elCanvas.setPointerCapture(ev.pointerId);
+        return;
+      }
+
+      var e = getActiveEntry();
+      if (!e || !castleLayout || castleLayout.scale <= 0) return;
+      var r = elCanvas.getBoundingClientRect();
+      var lx = ev.clientX - r.left, ly = ev.clientY - r.top;
+
+      // 1. Check 8-point resize handle on currently selected castle image
+      var h = hitCastleHandle(lx, ly);
+      if (h && selectedImgIdx >= 0 && e.images[selectedImgIdx]) {
+        var imR = e.images[selectedImgIdx];
+        castleDrag = {
+          kind: "resize",
+          dir: h.dir,
+          imgIdx: selectedImgIdx,
+          sx: lx, sy: ly,
+          moved: false,
+          startX: imR.pos[0], startY: imR.pos[1],
+          startW: imR.size[0], startH: imR.size[1]
+        };
+        elCanvas.setPointerCapture(ev.pointerId);
+        return;
+      }
+
+      // 2. Hit test castle image layers
+      var hitIdx = hitCastleBox(lx, ly);
+      if (hitIdx >= 0 && e.images[hitIdx]) {
+        selectedImgIdx = hitIdx;
+        renderInspector();
+        syncStatus();
+        var imM = e.images[hitIdx];
+        castleDrag = {
+          kind: "move",
+          imgIdx: hitIdx,
+          sx: lx, sy: ly,
+          moved: false,
+          startX: imM.pos[0], startY: imM.pos[1]
+        };
+        elCanvas.setPointerCapture(ev.pointerId);
+      } else {
+        selectedImgIdx = -1;
+        renderInspector();
+        syncStatus();
+      }
     });
+
     elCanvas.addEventListener("pointermove", function (ev) {
-      if (!drag) return;
-      resState.yaw = drag.yaw + (ev.clientX - drag.sx) * 0.012;
-      resState.pitch = Math.max(-1.45, Math.min(1.45, drag.pitch + (ev.clientY - drag.sy) * 0.012));
+      if (kind !== "castles") {
+        if (!drag) return;
+        resState.yaw = drag.yaw + (ev.clientX - drag.sx) * 0.012;
+        resState.pitch = Math.max(-1.45, Math.min(1.45, drag.pitch + (ev.clientY - drag.sy) * 0.012));
+        return;
+      }
+
+      var r = elCanvas.getBoundingClientRect();
+      var lx = ev.clientX - r.left, ly = ev.clientY - r.top;
+      if (castleLayout && castleLayout.scale > 0 && elStCoords) {
+        var gx = Math.round((lx - castleLayout.areaX) / castleLayout.scale);
+        var gy = Math.round(R().GAME_H - (ly - castleLayout.areaY) / castleLayout.scale);
+        elStCoords.textContent = "X: " + gx + " · Y: " + gy;
+      }
+
+      if (!castleDrag) {
+        var hh = hitCastleHandle(lx, ly);
+        if (hh) elCanvas.style.cursor = hh.cursor;
+        else elCanvas.style.cursor = hitCastleBox(lx, ly) >= 0 ? "move" : "default";
+        return;
+      }
+
+      var e = getActiveEntry();
+      var im = e && e.images[castleDrag.imgIdx];
+      if (!im || !castleLayout || castleLayout.scale <= 0) return;
+
+      var dpx = lx - castleDrag.sx;
+      var dpy = ly - castleDrag.sy;
+      if (!castleDrag.moved && Math.abs(dpx) < 2 && Math.abs(dpy) < 2) return;
+      castleDrag.moved = true;
+
+      var dxG = dpx / castleLayout.scale;
+      var dyG = -dpy / castleLayout.scale;
+
+      if (castleDrag.kind === "move") {
+        im.pos[0] = Math.round(castleDrag.startX + dxG);
+        im.pos[1] = Math.round(castleDrag.startY + dyG);
+        castleHud = { x: lx, y: ly, text: "X: " + im.pos[0] + "  Y: " + im.pos[1] };
+      } else {
+        var dir = castleDrag.dir;
+        var hasL = dir === "TL" || dir === "L" || dir === "BL";
+        var hasR = dir === "TR" || dir === "R" || dir === "BR";
+        var hasT = dir === "TL" || dir === "T" || dir === "TR";
+        var hasB = dir === "BL" || dir === "B" || dir === "BR";
+
+        var nx = castleDrag.startX;
+        var ny = castleDrag.startY;
+        var nw = castleDrag.startW;
+        var nh = castleDrag.startH;
+
+        if (hasR) nw = Math.max(8, Math.round(castleDrag.startW + dxG));
+        if (hasL) {
+          nw = Math.max(8, Math.round(castleDrag.startW - dxG));
+          nx = Math.round(castleDrag.startX + (castleDrag.startW - nw));
+        }
+        if (hasB) nh = Math.max(8, Math.round(castleDrag.startH - dyG));
+        if (hasT) {
+          nh = Math.max(8, Math.round(castleDrag.startH + dyG));
+          ny = Math.round(castleDrag.startY + (nh - castleDrag.startH));
+        }
+
+        im.pos[0] = nx; im.pos[1] = ny;
+        im.size[0] = nw; im.size[1] = nh;
+        castleHud = { x: lx, y: ly, text: nw + "×" + nh + "  (" + nx + ", " + ny + ")" };
+      }
     });
-    elCanvas.addEventListener("pointerup", function () { drag = null; });
+
+    elCanvas.addEventListener("pointerup", function () {
+      drag = null;
+      castleHud = null;
+      if (!castleDrag) return;
+      var op = castleDrag;
+      castleDrag = null;
+      if (!op.moved || !E()) return;
+      var e = getActiveEntry();
+      var im = e && e.images[op.imgIdx];
+      if (!im || !im.src) return;
+      var props = op.kind === "move"
+        ? [["$pos", E().joinFloats([Math.round(im.pos[0]), Math.round(im.pos[1])], 2, 2)]]
+        : [
+            ["$pos", E().joinFloats([Math.round(im.pos[0]), Math.round(im.pos[1])], 2, 2)],
+            ["$size", E().joinFloats([Math.round(im.size[0]), Math.round(im.size[1])], 2, 2)]
+          ];
+      var res = E().applyBlockEdits(currentText, [{ span: im.src, props: props }]);
+      if (res.changed) commitText(res.text);
+    });
+
+    elCanvas.addEventListener("dblclick", function (ev) {
+      if (kind !== "castles") return;
+      var r = elCanvas.getBoundingClientRect();
+      var idx = hitCastleBox(ev.clientX - r.left, ev.clientY - r.top);
+      var e = getActiveEntry();
+      if (idx >= 0 && e && e.images[idx] && e.images[idx].src && typeof ctx.onSwitchToCode === "function") {
+        ctx.onSwitchToCode(e.images[idx].src.line);
+      }
+    });
+
     elCanvas.addEventListener("wheel", function (ev) {
       if (kind === "castles") return;
       ev.preventDefault();
@@ -2280,26 +2697,121 @@
       resState.zoom = Math.max(0.25, Math.min(4.5, resState.zoom * f));
     }, { passive: false });
 
+    function onKeyDown(ev) {
+      if (!active || disposed) return;
+      if (win.AzCustomEditors && !win.AzCustomEditors.isActiveBox(box)) return;
+
+      var tag = ev.target && ev.target.tagName ? ev.target.tagName.toUpperCase() : "";
+      var inField = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+
+      if ((ev.ctrlKey || ev.metaKey) && ev.code === "KeyS") {
+        ev.preventDefault();
+        doSave();
+        return;
+      }
+      if (inField) return;
+
+      if ((ev.ctrlKey || ev.metaKey) && ev.code === "KeyZ") {
+        ev.preventDefault();
+        if (ev.shiftKey) doRedo(); else doUndo();
+        return;
+      }
+      if ((ev.ctrlKey || ev.metaKey) && ev.code === "KeyY") {
+        ev.preventDefault();
+        doRedo();
+        return;
+      }
+      if ((ev.ctrlKey || ev.metaKey) && ev.code === "KeyD") {
+        ev.preventDefault();
+        duplicateActive();
+        return;
+      }
+      if (ev.code === "Delete" || ev.code === "Backspace") {
+        if (activeSection === "entry" && getActiveEntry()) {
+          ev.preventDefault();
+          deleteActive();
+        }
+        return;
+      }
+      if (kind === "castles" && selectedImgIdx >= 0 &&
+          (ev.code === "ArrowLeft" || ev.code === "ArrowRight" || ev.code === "ArrowUp" || ev.code === "ArrowDown")) {
+        var e = getActiveEntry();
+        var im = e && e.images[selectedImgIdx];
+        if (!im || !im.src || !E()) return;
+        ev.preventDefault();
+        var step = ev.shiftKey ? 10 : 1;
+        var nx = Math.round(im.pos[0] + (ev.code === "ArrowLeft" ? -step : (ev.code === "ArrowRight" ? step : 0)));
+        var ny = Math.round(im.pos[1] + (ev.code === "ArrowUp" ? step : (ev.code === "ArrowDown" ? -step : 0)));
+        var rN = E().applyBlockEdits(currentText, [{ span: im.src, props: [["$pos", E().joinFloats([nx, ny], 2, 2)]] }]);
+        if (rN.changed) commitText(rN.text);
+      }
+    }
+    win.addEventListener("keydown", onKeyDown);
+
     box.addEventListener("click", function (ev) {
       var btn = ev.target && ev.target.closest ? ev.target.closest("button") : null;
       if (!btn) return;
       var act = btn.getAttribute("data-rv-act");
-      if (act === "reload") { assetStore.invalidateCaches(); if (ctx.onReload) ctx.onReload(); return; }
+      if (act === "undo") { doUndo(); return; }
+      if (act === "redo") { doRedo(); return; }
+      if (act === "save") { doSave(); return; }
+      if (act === "add") { addEntry(); return; }
+      if (act === "dup") { duplicateActive(); return; }
+      if (act === "del") { deleteActive(); return; }
+      if (act === "add-castle-img" && kind === "castles" && E()) {
+        var c = getActiveEntry();
+        var rci = E().addCastleImage(currentText, c, { x: 256, y: 470, w: 128, h: 128 });
+        if (rci.changed) commitText(rci.text, { imgIdx: rci.imgIndex });
+        return;
+      }
+      if (act === "toggle-l") {
+        showLeft = !showLeft;
+        elRailL.classList.toggle("hidden", !showLeft);
+        renderToolbar();
+        return;
+      }
+      if (act === "toggle-r") {
+        showRight = !showRight;
+        elRailR.classList.toggle("hidden", !showRight);
+        renderToolbar();
+        return;
+      }
+      if (act === "reload") {
+        assetStore.invalidateCaches();
+        if (inspectorCtrl) inspectorCtrl.invalidateCatalog();
+        if (ctx.onReload) ctx.onReload();
+        return;
+      }
       if (act === "resmod") { if (ctx.onCopyToResmod) ctx.onCopyToResmod(); return; }
       if (act === "download") { if (ctx.onDownload) ctx.onDownload(); return; }
       if (act === "code") { if (ctx.onSwitchToCode) ctx.onSwitchToCode(); return; }
 
+      var sec = btn.getAttribute("data-rv-sec");
+      if (sec) {
+        activeSection = sec;
+        selectedImgIdx = -1;
+        renderEntryList();
+        renderToolbar();
+        renderInspector();
+        syncStatus();
+        return;
+      }
+
       var pick = btn.getAttribute("data-rv-pick");
       if (pick != null) {
+        activeSection = "entry";
         activeIdx = parseInt(pick, 10);
+        selectedImgIdx = -1;
         resState.activeClip = null;
         resState.dieActive = false;
-        var rows = elList.querySelectorAll("[data-rv-pick]");
+        var rows = elList.querySelectorAll("[data-rv-pick],[data-rv-sec]");
         for (var ri = 0; ri < rows.length; ri++) {
-          rows[ri].classList.toggle("is-sel", parseInt(rows[ri].getAttribute("data-rv-pick"), 10) === activeIdx);
+          var pAttr = rows[ri].getAttribute("data-rv-pick");
+          rows[ri].classList.toggle("is-sel", pAttr != null && parseInt(pAttr, 10) === activeIdx);
         }
         renderToolbar();
         renderInspector();
+        syncStatus();
         return;
       }
 
@@ -2311,6 +2823,8 @@
         else if (opt === "obj_bbox") resState.showObjBbox = !resState.showObjBbox;
         else if (opt === "hard") { resState.hardTex = !resState.hardTex; thumbsDirty = true; }
         else if (opt === "die") resState.dieBurstPending = true;
+        else if (opt === "grid") resState.showGrid = !resState.showGrid;
+        else if (opt === "bounds") resState.showBounds = !resState.showBounds;
         else if (opt === "reset") { resState.yaw = defaultYaw; resState.pitch = defaultPitch; resState.zoom = 1; }
         renderToolbar();
         return;
@@ -2362,7 +2876,14 @@
       } else if (kind === "monsters") {
         R().renderMonsterPreview(c2d, dim.cssW, dim.cssH, e, resState, elapsedSec, dt, assetStore);
       } else {
-        R().renderCastleResPreview(c2d, dim.cssW, dim.cssH, e, assetStore);
+        castleLayout = R().renderCastleResPreview(c2d, dim.cssW, dim.cssH, e, assetStore, {
+          selectedImgIdx: selectedImgIdx,
+          showGrid: resState.showGrid,
+          showBounds: resState.showBounds,
+          hudText: castleHud ? castleHud.text : "",
+          hudX: castleHud ? castleHud.x : 0,
+          hudY: castleHud ? castleHud.y : 0
+        });
       }
       c2d.restore();
       if (thumbsDirty) updateEntryThumbnails();
@@ -2379,14 +2900,22 @@
       if (rafId) { win.cancelAnimationFrame(rafId); rafId = 0; }
     }
 
-    loadData(ctx.text || (ctx.getText ? ctx.getText() : ""));
+    parseAndRefresh(ctx.text || (ctx.getText ? ctx.getText() : ""), true);
     startLoop();
 
     return {
       onActivate: function () { active = true; startLoop(); },
       onDeactivate: function () { active = false; stopLoop(); },
-      onTextUpdate: function (nextTxt) { loadData(nextTxt); },
-      dispose: function () { disposed = true; active = false; stopLoop(); }
+      onTextUpdate: function (nextTxt) {
+        if (suppressHostTextUpdate) return;
+        parseAndRefresh(nextTxt, false);
+      },
+      dispose: function () {
+        disposed = true;
+        active = false;
+        stopLoop();
+        win.removeEventListener("keydown", onKeyDown);
+      }
     };
   }
 
@@ -2410,8 +2939,8 @@
       kind: "text",
       priority: 85,
       fullWidth: true,
-      labelRu: "Просмотр ресурсов",
-      labelEn: "Resource Preview",
+      labelRu: "Редактор ресурсов",
+      labelEn: "Resource Editor",
       match: function (ctx) {
         var k = ctx && ctx.textKind && ctx.textKind.kind;
         return k === "bonuses" || k === "monsters" || k === "castles";

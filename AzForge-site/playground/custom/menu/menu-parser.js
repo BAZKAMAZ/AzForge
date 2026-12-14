@@ -1129,7 +1129,9 @@
   /* ---------- Resource Script Parsers (Bonus / Monster / Castles) ---------- */
   function parseBonusRes(rawText) {
     var result = {
+      rawText: String(rawText || ""),
       entries: [],
+      bonusesSpan: null,
       bonusFx: {
         loaded: false,
         glowTex: "",
@@ -1138,7 +1140,20 @@
         rotSpeed: 1,
         amp: 0.5,
         speed: 4,
-        axis: [1, 1, 0]
+        axis: [1, 1, 0],
+        src: null
+      },
+      bonusChain: {
+        loaded: false,
+        takeTime: 0.5,
+        percent: 10,
+        textSpeed: 1,
+        textGravity: 2,
+        textTime: 3,
+        textScale: [0.005, 0.005],
+        sounds: [],
+        messages: [],
+        src: null
       }
     };
     if (!rawText) return result;
@@ -1159,11 +1174,57 @@
       result.bonusFx.speed = readFloatDef(fxi, "speed", 4);
       var ax = readFloats(fxi, "axis", 3);
       if (ax) result.bonusFx.axis = ax;
+      result.bonusFx.src = makeSpan(lineStarts, 0, fxBlock.keyPos, fxBlock.closePos, fxBlock.openPos);
       result.bonusFx.loaded = !!(result.bonusFx.glowTex || result.bonusFx.glowTex2);
+    }
+
+    var chBlock = extractNamedBlock(clean, "bonus_chain", 0);
+    if (chBlock) {
+      var chi = chBlock.inner;
+      var chBase = chBlock.openPos + 1;
+      var ts = readFloats(chi, "text_scale", 2);
+      var sounds = [];
+      var sp = 0;
+      while (sp < chi.length) {
+        var sb = extractNamedBlock(chi, "sound", sp);
+        if (!sb) break;
+        sp = sb.nextPos;
+        sounds.push({
+          sample: normRel(extractStr(sb.inner, "sample")),
+          speed: readFloatDef(sb.inner, "speed", 1),
+          src: makeSpan(lineStarts, chBase, sb.keyPos, sb.closePos, sb.openPos)
+        });
+      }
+      var messages = [];
+      var mp = 0;
+      while (mp < chi.length) {
+        var mb = extractNamedBlock(chi, "message", mp);
+        if (!mb) break;
+        mp = mb.nextPos;
+        messages.push({
+          num: Math.round(readFloatDef(mb.inner, "num", 0)),
+          sound: normRel(extractStr(mb.inner, "sound")),
+          text: extractStr(mb.inner, "text"),
+          src: makeSpan(lineStarts, chBase, mb.keyPos, mb.closePos, mb.openPos)
+        });
+      }
+      result.bonusChain = {
+        loaded: true,
+        takeTime: readFloatDef(chi, "take_time", 0.5),
+        percent: readFloatDef(chi, "percent", 10),
+        textSpeed: readFloatDef(chi, "text_speed", 1),
+        textGravity: readFloatDef(chi, "text_gravity", 2),
+        textTime: readFloatDef(chi, "text_time", 3),
+        textScale: ts || [0.005, 0.005],
+        sounds: sounds,
+        messages: messages,
+        src: makeSpan(lineStarts, 0, chBlock.keyPos, chBlock.closePos, chBlock.openPos)
+      };
     }
 
     var root = extractNamedBlock(clean, "bonuses", 0);
     if (!root) return result;
+    result.bonusesSpan = makeSpan(lineStarts, 0, root.keyPos, root.closePos, root.openPos);
     var body = root.inner;
     var bodyBase = root.openPos + 1;
 
@@ -1174,20 +1235,45 @@
       scan = b.nextPos;
       var one = b.inner;
       var glow = readFloats(one, "glow_color", 4);
+      var glow2 = readFloats(one, "glow_color2", 4);
+      var lightCol = readFloats(one, "light_color", 3);
       var bbBlock = extractNamedBlock(one, "bbox", 0);
       var bbMin = bbBlock ? readFloats(bbBlock.inner, "min", 3) : null;
       var bbMax = bbBlock ? readFloats(bbBlock.inner, "max", 3) : null;
-      var span = makeSpan(lineStarts, bodyBase, b.keyPos, b.closePos);
+      var span = makeSpan(lineStarts, bodyBase, b.keyPos, b.closePos, b.openPos);
+      var bName = extractStr(one, "name") || ("bonus_" + result.entries.length);
+      var resId = extractStr(one, "res_id");
+      var soundTake = normRel(extractStr(one, "sound_take"));
+      var soundUse = normRel(extractStr(one, "sound_use"));
+      var legacySound = normRel(extractStr(one, "sound"));
+      var ptsTake = readFloatDef(one, "pts_take", 0);
+      var ptsOut = readFloatDef(one, "pts_out", 0);
       result.entries.push({
         index: result.entries.length,
-        name: extractStr(one, "name") || ("bonus_" + result.entries.length),
+        name: bName,
+        resId: resId,
+        displayName: resId ? (resId + " (" + bName + ")") : bName,
         modelRel: normRel(extractStr(one, "model")),
         textureRel: normRel(extractStr(one, "texture")),
         iconRel: normRel(extractStr(one, "icon")),
-        soundRel: normRel(extractStr(one, "sound")),
-        cost: readFloatDef(one, "cost", 0),
+        soundTake: soundTake,
+        soundUse: soundUse,
+        soundRel: soundTake || legacySound,
+        ptsTake: ptsTake,
+        ptsOut: ptsOut,
+        cost: ptsTake || readFloatDef(one, "cost", 0),
+        makeTrain: readFlag(one, "make_train", false),
+        trainIdx: Math.round(readFloatDef(one, "train_idx", 0)),
         hasGlow: !!glow,
         glow: glow || [1, 1, 1, 0.86],
+        hasGlow2: !!glow2,
+        glow2: glow2 || [1, 1, 1, 1],
+        time: readFloatDef(one, "time", 0),
+        hasLightColor: !!lightCol,
+        lightColor: lightCol || [1, 1, 1],
+        lightRadius: readFloatDef(one, "light_radius", 0),
+        bonusLightRadius: readFloatDef(one, "bonus_light_radius", 0),
+        burnTime: readFloatDef(one, "burn_time", 0),
         hasBbox: !!(bbMin && bbMax),
         bboxMin: bbMin || [0, 0, 0],
         bboxMax: bbMax || [0, 0, 0],
@@ -1199,7 +1285,9 @@
 
   function parseMonsterRes(rawText) {
     var result = {
+      rawText: String(rawText || ""),
       entries: [],
+      monstersSpan: null,
       dieBlast: {
         loaded: false,
         texture: "",
@@ -1229,12 +1317,13 @@
         disappSpeed: readFloatDef(dbi, "disapp_speed", 2),
         size: readFloatDef(dbi, "size", 0.4),
         count: Math.max(1, Math.round(readFloatDef(dbi, "count", 20))),
-        src: makeSpan(lineStarts, 0, dbBlock.keyPos, dbBlock.closePos)
+        src: makeSpan(lineStarts, 0, dbBlock.keyPos, dbBlock.closePos, dbBlock.openPos)
       };
     }
 
     var root = extractNamedBlock(clean, "monsters", 0);
     if (!root) return result;
+    result.monstersSpan = makeSpan(lineStarts, 0, root.keyPos, root.closePos, root.openPos);
     var body = root.inner;
     var bodyBase = root.openPos + 1;
 
@@ -1259,7 +1348,10 @@
       var speed = readFloatDef(one, "speed", 1);
       var speedUp = readFloatDef(one, "speed_up", 0);
       var vertSpeed = readFloatDef(one, "vert_speed", 0);
-      var span = makeSpan(lineStarts, bodyBase, mb.keyPos, mb.closePos);
+      var jmp = readFloats(one, "jump", 1);
+      var jmpF = readFloats(one, "jump_factor", 1);
+      var fl = readFloats(one, "fall", 1);
+      var span = makeSpan(lineStarts, bodyBase, mb.keyPos, mb.closePos, mb.openPos);
 
       result.entries.push({
         index: result.entries.length,
@@ -1272,6 +1364,10 @@
         speedUp: speedUp,
         vertSpeed: vertSpeed,
         animSpeedScale: (speed > 0 && speed <= 50) ? speed : 1,
+        hasJump: !!(jmp || jmpF || fl),
+        jump: jmp ? jmp[0] : 0,
+        jumpFactor: jmpF ? jmpF[0] : 1,
+        fall: fl ? fl[0] : 1,
         hasPartColor: !!pc,
         partColor: pc || [1, 0.85, 0.6],
         hasPartColorHard: !!pch,
@@ -1293,29 +1389,36 @@
   }
 
   function parseCastles(rawText) {
-    var result = { entries: [] };
+    var result = { rawText: String(rawText || ""), entries: [] };
     if (!rawText) return result;
     var text = String(rawText);
     var clean = maskComments(text);
     var lineStarts = buildLineIndex(text);
 
     // Optional label extraction from preceding // comments (e.g. // GREEN CASTLE)
-    var lines = text.replace(/\r\n/g, "\n").split("\n");
-
     var scan = 0;
     while (scan < clean.length) {
       var cb = extractNamedBlock(clean, "castle", scan);
       if (!cb) break;
       scan = cb.nextPos;
       var body = cb.inner;
-      var span = makeSpan(lineStarts, 0, cb.keyPos, cb.closePos);
+      var bodyBase = cb.openPos + 1;
+      var span = makeSpan(lineStarts, 0, cb.keyPos, cb.closePos, cb.openPos);
 
       var title = "";
+      var titleSpan = null;
       for (var li = span.line - 2; li >= Math.max(0, span.line - 4); li--) {
-        var ln = (lines[li] || "").trim();
+        var lStart = lineStarts[li];
+        var lEnd = (li + 1 < lineStarts.length) ? lineStarts[li + 1] : text.length;
+        var rawLn = text.slice(lStart, lEnd).replace(/\r?\n$/, "");
+        var ln = rawLn.trim();
         if (ln.indexOf("//") === 0) {
           var cand = ln.slice(2).trim();
-          if (cand) { title = cand; break; }
+          if (cand) {
+            title = cand;
+            titleSpan = { start: lStart, end: lStart + rawLn.length };
+            break;
+          }
         } else if (ln) {
           break;
         }
@@ -1332,8 +1435,11 @@
       }
 
       var images = [];
+      var imagesSpan = null;
       var imgsBlock = extractNamedBlock(body, "images", 0);
       if (imgsBlock) {
+        imagesSpan = makeSpan(lineStarts, bodyBase, imgsBlock.keyPos, imgsBlock.closePos, imgsBlock.openPos);
+        var imgsBase = bodyBase + imgsBlock.openPos + 1;
         var ip = 0;
         while (ip < imgsBlock.inner.length) {
           var imgB = extractNamedBlock(imgsBlock.inner, "image", ip);
@@ -1341,14 +1447,15 @@
           ip = imgB.nextPos;
           var ic = imgB.inner;
           var tex = normRel(extractStr(ic, "texture"));
-          if (!tex) continue;
           images.push({
+            index: images.length,
             textureRel: tex,
             pos: readFloats(ic, "pos", 2) || [0, 0],
-            size: readFloats(ic, "size", 2) || [0, 0],
-            horzFlip: findScriptKey(ic, "horz_flip", 0) !== -1,
-            vertFlip: findScriptKey(ic, "vert_flip", 0) !== -1,
-            unregOnly: readFlag(ic, "unreg_only", false)
+            size: readFloats(ic, "size", 2) || [64, 64],
+            horzFlip: readFlag(ic, "horz_flip", false),
+            vertFlip: readFlag(ic, "vert_flip", false),
+            unregOnly: readFlag(ic, "unreg_only", false),
+            src: makeSpan(lineStarts, imgsBase, imgB.keyPos, imgB.closePos, imgB.openPos)
           });
         }
       }
@@ -1360,9 +1467,11 @@
       result.entries.push({
         index: result.entries.length,
         name: title,
+        titleSpan: titleSpan,
         color: color,
         levels: levels,
         images: images,
+        imagesSpan: imagesSpan,
         src: span
       });
     }

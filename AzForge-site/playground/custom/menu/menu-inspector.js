@@ -107,6 +107,7 @@
     var models = Object.create(null);
     var levels = Object.create(null);
     var audio = Object.create(null);
+    var anims = Object.create(null);
 
     function addPath(raw) {
       var p = P().normRel(raw);
@@ -116,6 +117,7 @@
       else if (/\.mmd$/.test(low)) models[p] = true;
       else if (/^levels\/[^/]+\.txt$/.test(low)) levels[p] = true;
       else if (/\.(ogg|wav|mp3)$/.test(low)) audio[p] = true;
+      else if (/^scripts\/anim_.*\.txt$/.test(low)) anims[p] = true;
     }
 
     if (win.AzGameFs && typeof win.AzGameFs.listFiles === "function") {
@@ -148,8 +150,39 @@
       models: Object.keys(models).sort(),
       levels: Object.keys(levels).sort(),
       audio: Object.keys(audio).sort(),
+      anims: Object.keys(anims).sort(),
       menuIds: menuIds
     };
+  }
+
+  function renderDatalistsHtml(dlPrefix, cat) {
+    function mk(id, list) {
+      var h = '<datalist id="' + dlPrefix + id + '">';
+      var max = Math.min((list || []).length, 400);
+      for (var i = 0; i < max; i++) h += '<option value="' + esc(list[i]) + '">';
+      return h + "</datalist>";
+    }
+    return mk("tex", cat.textures) + mk("mmd", cat.models) + mk("lvl", cat.levels) +
+           mk("aud", cat.audio) + mk("anim", cat.anims) + mk("mid", cat.menuIds);
+  }
+
+  function drawTextureThumbsFor(elContainer, assetStore) {
+    if (!assetStore || !elContainer) return;
+    var canvases = elContainer.querySelectorAll("canvas[data-insp-tex]");
+    for (var i = 0; i < canvases.length; i++) {
+      var cv = canvases[i];
+      var rel = cv.getAttribute("data-insp-tex");
+      var tex = assetStore.getTexture(rel);
+      var c2d = cv.getContext("2d");
+      c2d.clearRect(0, 0, cv.width, cv.height);
+      c2d.fillStyle = "#0a0f1c";
+      c2d.fillRect(0, 0, cv.width, cv.height);
+      if (tex && tex.ready && tex.canvas) {
+        var sc = Math.min((cv.width - 4) / Math.max(1, tex.width), (cv.height - 4) / Math.max(1, tex.height));
+        var dw = tex.width * sc, dh = tex.height * sc;
+        c2d.drawImage(tex.canvas, (cv.width - dw) * 0.5, (cv.height - dh) * 0.5, dw, dh);
+      }
+    }
   }
 
   var ANIM_STATES = [
@@ -192,14 +225,7 @@
     }
 
     function ensureDatalists(assetStore) {
-      var cat = getCatalog(assetStore, false);
-      function mk(id, list) {
-        var h = '<datalist id="' + dlPrefix + id + '">';
-        var max = Math.min(list.length, 400);
-        for (var i = 0; i < max; i++) h += '<option value="' + esc(list[i]) + '">';
-        return h + "</datalist>";
-      }
-      return mk("tex", cat.textures) + mk("mmd", cat.models) + mk("lvl", cat.levels) + mk("aud", cat.audio) + mk("mid", cat.menuIds);
+      return renderDatalistsHtml(dlPrefix, getCatalog(assetStore, false));
     }
 
     function getBlockSlice(doc, span) {
@@ -799,22 +825,7 @@
     }
 
     function drawTextureThumbs(assetStore) {
-      if (!assetStore) return;
-      var canvases = elContainer.querySelectorAll("canvas[data-insp-tex]");
-      for (var i = 0; i < canvases.length; i++) {
-        var cv = canvases[i];
-        var rel = cv.getAttribute("data-insp-tex");
-        var tex = assetStore.getTexture(rel);
-        var c2d = cv.getContext("2d");
-        c2d.clearRect(0, 0, cv.width, cv.height);
-        c2d.fillStyle = "#0a0f1c";
-        c2d.fillRect(0, 0, cv.width, cv.height);
-        if (tex && tex.ready && tex.canvas) {
-          var sc = Math.min((cv.width - 4) / Math.max(1, tex.width), (cv.height - 4) / Math.max(1, tex.height));
-          var dw = tex.width * sc, dh = tex.height * sc;
-          c2d.drawImage(tex.canvas, (cv.width - dw) * 0.5, (cv.height - dh) * 0.5, dw, dh);
-        }
-      }
+      drawTextureThumbsFor(elContainer, assetStore);
     }
 
     function activeSpan() {
@@ -1037,7 +1048,632 @@
     };
   }
 
+  /* ========================================================================
+   * Shared Editable Resource Inspector (bonus_res / monster_res / castles_list)
+   * Reuses AzMenuEdit + external Texture/MMD/Audio/Level editor jump links.
+   * ======================================================================== */
+  function createResourceInspector(elContainer, callbacks) {
+    callbacks = callbacks || {};
+    var groupOpen = {
+      main: true,
+      assets: true,
+      fx: true,
+      bbox: true,
+      layers: true,
+      sounds: true,
+      messages: false,
+      script: false
+    };
+    var catalogCache = null;
+    var dlPrefix = "azres-dl-" + Math.random().toString(36).slice(2, 8) + "-";
+    var currentState = null;
+    var spanRegistry = [];
+
+    function getCatalog(assetStore, force) {
+      if (!catalogCache || force) catalogCache = collectAssetLists(assetStore);
+      return catalogCache;
+    }
+
+    function registerSpan(sp) {
+      var id = spanRegistry.length;
+      spanRegistry.push(sp);
+      return id;
+    }
+
+    function render(state) {
+      currentState = state;
+      spanRegistry = [];
+      var kind = state.kind;
+      var parsed = state.parsed;
+      var section = state.section || "entry";
+      var entryIdx = state.entryIndex || 0;
+      var selImgIdx = state.selectedImgIdx != null ? state.selectedImgIdx : -1;
+      var editable = state.editable !== false;
+      var assetStore = state.assetStore;
+
+      if (!parsed) {
+        elContainer.innerHTML = '<div class="azmn-empty">' + esc(T("Скрипт не загружен", "No script loaded")) + "</div>";
+        return;
+      }
+
+      var rawText = parsed.rawText || "";
+      var scrollTop = elContainer.scrollTop;
+      var html = renderDatalistsHtml(dlPrefix, getCatalog(assetStore, false));
+
+      function groupStart(id, title) {
+        var open = groupOpen[id] !== false;
+        return '<div class="azmn-ig" data-ig="' + id + '">' +
+          '<button type="button" class="azmn-ig-h" data-rinsp-grp="' + id + '">' +
+            '<span class="azmn-ig-caret">' + (open ? "▾" : "▸") + "</span>" +
+            '<span>' + esc(title) + "</span>" +
+          "</button>" +
+          '<div class="azmn-ig-body' + (open ? "" : " hidden") + '">';
+      }
+      function groupEnd() { return "</div></div>"; }
+
+      function makeScope(span) {
+        var spId = span ? registerSpan(span) : -1;
+        var spAttr = spId >= 0 ? (' data-sp="' + spId + '"') : "";
+        var blockTxt = (span && span.innerBegin != null && span.innerEnd != null)
+          ? rawText.slice(span.innerBegin, span.innerEnd)
+          : "";
+        var disAttr = (editable && span) ? "" : " disabled";
+
+        function propOf(keyPath) {
+          return E().findBlockProp(blockTxt, keyPath);
+        }
+
+        function rowWrap(label, keyPath, bodyHtml, extraCls) {
+          var present = keyPath ? propOf(keyPath).found : false;
+          var canRemove = editable && span && keyPath && present;
+          return '<div class="azmn-ir' + (extraCls ? (" " + extraCls) : "") + '">' +
+            '<div class="azmn-ir-k' + (present || !keyPath ? " is-set" : "") + '" title="' + esc(keyPath || label) + '">' +
+              '<span>' + esc(label) + "</span>" +
+              (canRemove ? '<button type="button" class="azmn-ir-rm" data-rinsp-rm="' + esc(keyPath) + '"' + spAttr + ' title="' + esc(T("Удалить ключ из блока", "Remove key from block")) + '">×</button>' : "") +
+            "</div>" +
+            '<div class="azmn-ir-v">' + bodyHtml + "</div>" +
+          "</div>";
+        }
+
+        function strField(label, keyPath, opts) {
+          opts = opts || {};
+          var p = propOf(keyPath);
+          var val = p.found ? p.value : (opts.def || "");
+          var listAttr = opts.list ? (' list="' + dlPrefix + opts.list + '"') : "";
+          return rowWrap(label, keyPath,
+            '<input type="text" class="azmn-inp" value="' + esc(val) + '" data-rinsp-str="' + esc(keyPath) + '"' + spAttr + listAttr + disAttr + ' spellcheck="false">');
+        }
+
+        function numVecField(label, keyPath, count, step, defaults, liveVals, decimals) {
+          var p = propOf(keyPath);
+          var vals = liveVals ? liveVals.slice(0, count) : parseFloatsFromRaw(p.found ? p.value : "", count, defaults);
+          var dec = decimals != null ? decimals : (step >= 1 ? 0 : 3);
+          var tags = count === 2 ? ["X", "Y"] : (count === 3 ? ["X", "Y", "Z"] : []);
+          var cells = '<div class="azmn-vec azmn-vec-' + count + '">';
+          for (var i = 0; i < count; i++) {
+            cells += '<label class="azmn-num-cell">' +
+              (tags[i] ? '<span class="azmn-num-tag">' + tags[i] + "</span>" : "") +
+              '<input type="number" class="azmn-inp azmn-num" step="' + step + '" value="' + esc(fmt(vals[i], dec)) + '"' +
+                ' data-rinsp-vec="' + esc(keyPath) + '" data-rinsp-vi="' + i + '" data-rinsp-vc="' + count + '" data-rinsp-vd="' + dec + '"' + spAttr + disAttr + ">" +
+            "</label>";
+          }
+          cells += "</div>";
+          return rowWrap(label, keyPath, cells);
+        }
+
+        function intField(label, keyPath, def, minVal) {
+          var p = propOf(keyPath);
+          var v = p.found && p.value !== "" ? parseInt(p.value, 10) : def;
+          if (!isFinite(v)) v = def;
+          var minAttr = minVal != null ? (' min="' + minVal + '"') : "";
+          return rowWrap(label, keyPath,
+            '<input type="number" class="azmn-inp azmn-num" step="1"' + minAttr + ' value="' + v + '" data-rinsp-int="' + esc(keyPath) + '" data-rinsp-min="' + (minVal != null ? minVal : "") + '"' + spAttr + disAttr + ">");
+        }
+
+        function boolField(label, keyPath, def) {
+          var p = propOf(keyPath);
+          var checked = def;
+          if (p.found) {
+            if (!p.value) checked = true;
+            else {
+              var n = parseFloat(p.value);
+              checked = isFinite(n) ? (n !== 0) : (p.value.charAt(0).toLowerCase() === "t");
+            }
+          }
+          return rowWrap(label, keyPath,
+            '<label class="azmn-chk-wrap"><input type="checkbox" data-rinsp-bool="' + esc(keyPath) + '"' + spAttr + (checked ? " checked" : "") + disAttr + '><span>' + (checked ? "1" : "0") + "</span></label>");
+        }
+
+        function colorField(label, keyPath, defCol, channels) {
+          var ch = channels === 3 ? 3 : 4;
+          var p = propOf(keyPath);
+          var vals = parseFloatsFromRaw(p.found ? p.value : "", ch, defCol || (ch === 3 ? [1, 1, 1] : [1, 1, 1, 1]));
+          var hex = rgbaToHex(vals);
+          var h = '<div class="azmn-col-row">' +
+            '<input type="color" class="azmn-col-pick" value="' + hex + '" data-rinsp-col="' + esc(keyPath) + '" data-rinsp-ch="' + ch + '"' + spAttr + disAttr + ">";
+          if (ch === 4) {
+            h += '<label class="azmn-num-cell azmn-col-a"><span class="azmn-num-tag">A</span>' +
+              '<input type="number" class="azmn-inp azmn-num" min="0" max="1" step="0.05" value="' + esc(fmt(vals[3], 2)) + '" data-rinsp-cola="' + esc(keyPath) + '"' + spAttr + disAttr + "></label>";
+          }
+          h += '<span class="azmn-mini-dim">' + vals.map(function (c) { return fmt(c, 2); }).join(" ") + "</span></div>";
+          return rowWrap(label, keyPath, h);
+        }
+
+        function textureField(label, keyPath) {
+          var p = propOf(keyPath);
+          var val = p.found ? p.value : "";
+          var clean = P().normRel(val);
+          var h = '<div class="azmn-asset-row">' +
+            '<input type="text" class="azmn-inp" value="' + esc(val) + '" data-rinsp-str="' + esc(keyPath) + '"' + spAttr + ' list="' + dlPrefix + 'tex"' + disAttr + ' spellcheck="false">' +
+            (clean ? '<button type="button" class="azmn-icon-btn" data-open-asset="' + esc(clean) + '" title="' + esc(T("Открыть в редакторе текстур", "Open in Texture Viewer")) + '">↗</button>' : "") +
+          "</div>";
+          if (clean) {
+            h += '<div class="azmn-tex-prev"><canvas class="azmn-tex-thumb" width="64" height="44" data-insp-tex="' + esc(clean) + '"></canvas>' +
+              '<span class="azmn-mini-dim">' + esc(P().baseName(clean)) + "</span></div>";
+          }
+          return rowWrap(label, keyPath, h);
+        }
+
+        function assetField(label, keyPath, listId, tipRu, tipEn) {
+          var p = propOf(keyPath);
+          var val = p.found ? p.value : "";
+          var clean = P().normRel(val);
+          var h = '<div class="azmn-asset-row">' +
+            '<input type="text" class="azmn-inp" value="' + esc(val) + '" data-rinsp-str="' + esc(keyPath) + '"' + spAttr + ' list="' + dlPrefix + listId + '"' + disAttr + ' spellcheck="false">' +
+            (clean ? '<button type="button" class="azmn-icon-btn" data-open-asset="' + esc(clean) + '" title="' + esc(T(tipRu || "Открыть файл", tipEn || "Open file")) + '">↗</button>' : "") +
+          "</div>";
+          return rowWrap(label, keyPath, h);
+        }
+
+        return {
+          span: span,
+          spId: spId,
+          spAttr: spAttr,
+          propOf: propOf,
+          rowWrap: rowWrap,
+          strField: strField,
+          numVecField: numVecField,
+          intField: intField,
+          boolField: boolField,
+          colorField: colorField,
+          textureField: textureField,
+          assetField: assetField
+        };
+      }
+
+      function renderSnippet(span) {
+        if (!span) return "";
+        var snip = E().extractScriptSnippet(rawText, span);
+        if (!snip || !snip.lines.length) return "";
+        var out = groupStart("script", T("Скрипт (L" + snip.firstLine + "–L" + snip.lastLine + ")", "Script (L" + snip.firstLine + "–L" + snip.lastLine + ")"));
+        out += '<div class="azmn-sc-box">';
+        for (var si = 0; si < snip.lines.length; si++) {
+          var lineNo = snip.firstLine + si;
+          out += '<div class="azmn-sc-line" data-jump-line="' + lineNo + '">' +
+            '<span class="azmn-sc-ln">' + lineNo + "</span>" +
+            '<code class="azmn-sc-code">' + highlightScriptLine(snip.lines[si]) + "</code>" +
+          "</div>";
+        }
+        return out + "</div>" + groupEnd();
+      }
+
+      function renderEntryActions() {
+        if (!editable) return "";
+        return '<div class="azmn-insp-acts">' +
+          '<button type="button" class="azmn-mini-btn" data-res-act="dup" title="' + esc(T("Дублировать (Ctrl+D)", "Duplicate (Ctrl+D)")) + '">' + esc(T("Дубль", "Dup")) + "</button>" +
+          '<button type="button" class="azmn-mini-btn" data-res-act="up" title="' + esc(T("Переместить выше", "Move up")) + '">↑</button>' +
+          '<button type="button" class="azmn-mini-btn" data-res-act="down" title="' + esc(T("Переместить ниже", "Move down")) + '">↓</button>' +
+          '<button type="button" class="azmn-mini-btn is-danger" data-res-act="del" title="' + esc(T("Удалить запись (Del)", "Delete entry (Del)")) + '">' + esc(T("Удалить", "Delete")) + "</button>" +
+        "</div>";
+      }
+
+      var snippetSpan = null;
+
+      if (kind === "bonuses" && section === "bonus_fx") {
+        var fx = parsed.bonusFx;
+        snippetSpan = fx && fx.src;
+        var scFx = makeScope(snippetSpan);
+        html += '<div class="azmn-insp-head"><div class="azmn-insp-htxt"><div class="azmn-insp-type">GLOBAL FX</div><div class="azmn-insp-name">$bonus_fx</div></div>' +
+          (snippetSpan ? '<button type="button" class="azce-btn" data-jump-line="' + snippetSpan.line + '">L' + snippetSpan.line + "</button>" : "") + "</div>";
+        html += groupStart("fx", T("Свечение (Glow)", "Glow Sprite"));
+        html += scFx.textureField(T("Текстура 1", "Glow tex 1"), "$texture");
+        html += scFx.textureField(T("Текстура 2", "Glow tex 2"), "$texture2");
+        html += scFx.numVecField(T("Размер", "Size"), "$size", 1, 0.02, [0.34], [fx.size], 3);
+        html += scFx.numVecField(T("Вращение", "Rot speed"), "$rot_speed", 1, 0.1, [1], [fx.rotSpeed], 3);
+        html += groupEnd();
+        html += groupStart("main", T("Покачивание", "Bobbing"));
+        html += scFx.numVecField(T("Амплитуда", "Amp"), "$amp", 1, 0.05, [0.5], [fx.amp], 3);
+        html += scFx.numVecField(T("Скорость", "Speed"), "$speed", 1, 0.1, [4], [fx.speed], 3);
+        html += scFx.numVecField(T("Ось", "Axis"), "$axis", 3, 0.1, [1, 1, 0], fx.axis, 3);
+        html += groupEnd();
+      } else if (kind === "bonuses" && section === "bonus_chain") {
+        var ch = parsed.bonusChain;
+        snippetSpan = ch && ch.src;
+        var scCh = makeScope(snippetSpan);
+        html += '<div class="azmn-insp-head"><div class="azmn-insp-htxt"><div class="azmn-insp-type">COMBO</div><div class="azmn-insp-name">$bonus_chain</div></div>' +
+          (snippetSpan ? '<button type="button" class="azce-btn" data-jump-line="' + snippetSpan.line + '">L' + snippetSpan.line + "</button>" : "") + "</div>";
+        html += groupStart("main", T("Параметры цепочки", "Chain Params"));
+        html += scCh.numVecField(T("Окно комбо (с)", "Take window (s)"), "$take_time", 1, 0.05, [0.5], [ch.takeTime], 3);
+        html += scCh.numVecField(T("Прибавка (%)", "Percent (%)"), "$percent", 1, 1, [10], [ch.percent], 2);
+        html += scCh.numVecField("$text_speed", "$text_speed", 1, 0.1, [1], [ch.textSpeed], 3);
+        html += scCh.numVecField("$text_gravity", "$text_gravity", 1, 0.1, [2], [ch.textGravity], 3);
+        html += scCh.numVecField("$text_time", "$text_time", 1, 0.1, [3], [ch.textTime], 3);
+        html += scCh.numVecField("$text_scale", "$text_scale", 2, 0.001, [0.005, 0.005], ch.textScale, 4);
+        html += groupEnd();
+
+        html += groupStart("sounds", T("Звуки цепочки (" + ch.sounds.length + ")", "Chain Sounds (" + ch.sounds.length + ")"));
+        for (var si = 0; si < ch.sounds.length; si++) {
+          var snd = ch.sounds[si];
+          var sSc = makeScope(snd.src);
+          html += '<div class="azmn-subcard">' +
+            '<div class="azmn-subcard-h"><span>$sound #' + (si + 1) + "</span>" +
+              (editable ? '<button type="button" class="azmn-icon-btn" data-del-span="' + sSc.spId + '" title="' + esc(T("Удалить звук", "Remove sound")) + '">×</button>' : "") +
+            "</div>" +
+            sSc.assetField("$sample", "$sample", "aud", "Открыть в аудиоплеере", "Open in Audio Viewer") +
+            sSc.numVecField("$speed", "$speed", 1, 0.05, [1], [snd.speed], 3) +
+          "</div>";
+        }
+        if (editable && snippetSpan) {
+          html += '<button type="button" class="azmn-mini-btn" data-res-act="add-chain-sound">+ ' + esc(T("Добавить звук", "Add sound")) + "</button>";
+        }
+        html += groupEnd();
+
+        html += groupStart("messages", T("Сообщения комбо (" + ch.messages.length + ")", "Combo Messages (" + ch.messages.length + ")"));
+        for (var mi = 0; mi < ch.messages.length; mi++) {
+          var msg = ch.messages[mi];
+          var mSc = makeScope(msg.src);
+          html += '<div class="azmn-subcard">' +
+            '<div class="azmn-subcard-h"><span>#' + (mi + 1) + " · " + esc(msg.text || ("combo " + msg.num)) + "</span>" +
+              (editable ? '<button type="button" class="azmn-icon-btn" data-del-span="' + mSc.spId + '" title="' + esc(T("Удалить сообщение", "Remove message")) + '">×</button>' : "") +
+            "</div>" +
+            mSc.intField("$num", "$num", msg.num, 1) +
+            mSc.strField("$text", "$text") +
+            mSc.assetField("$sound", "$sound", "aud", "Открыть в аудиоплеере", "Open in Audio Viewer") +
+          "</div>";
+        }
+        if (editable && snippetSpan) {
+          html += '<button type="button" class="azmn-mini-btn" data-res-act="add-chain-msg">+ ' + esc(T("Добавить сообщение", "Add message")) + "</button>";
+        }
+        html += groupEnd();
+      } else if (kind === "monsters" && section === "die_blast") {
+        var db = parsed.dieBlast;
+        snippetSpan = db && db.src;
+        var scDb = makeScope(snippetSpan);
+        html += '<div class="azmn-insp-head"><div class="azmn-insp-htxt"><div class="azmn-insp-type">GLOBAL FX</div><div class="azmn-insp-name">$die_blast</div></div>' +
+          (snippetSpan ? '<button type="button" class="azce-btn" data-jump-line="' + snippetSpan.line + '">L' + snippetSpan.line + "</button>" : "") + "</div>";
+        html += groupStart("assets", T("Ассеты", "Assets"));
+        html += scDb.textureField(T("Частица 1", "Particle 1"), "$texture");
+        html += scDb.textureField(T("Частица 2", "Particle 2"), "$texture2");
+        html += scDb.assetField(T("Звук смерти", "Die sound"), "$sound", "aud", "Открыть в аудиоплеере", "Open in Audio Viewer");
+        html += groupEnd();
+        html += groupStart("fx", T("Физика взрыва", "Burst Physics"));
+        html += scDb.numVecField(T("Скорость", "Speed"), "$speed", 1, 0.05, [0.5], [db.speed], 3);
+        html += scDb.numVecField(T("Затухание", "Disappear"), "$disapp_speed", 1, 0.1, [2], [db.disappSpeed], 3);
+        html += scDb.numVecField(T("Размер", "Size"), "$size", 1, 0.02, [0.4], [db.size], 3);
+        html += scDb.intField(T("Кол-во частиц", "Count"), "$count", db.count, 1);
+        html += groupEnd();
+      } else {
+        var list = parsed.entries || [];
+        var e = list[entryIdx];
+        if (!e) {
+          elContainer.innerHTML = html + '<div class="azmn-empty">' + esc(T("Список пуст — нажми «+ Добавить»", "Empty list — click + Add")) + "</div>";
+          return;
+        }
+        snippetSpan = e.src;
+        var sc = makeScope(e.src);
+        var badge = kind === "bonuses" ? "BONUS" : (kind === "monsters" ? "MOB" : "CASTLE");
+        var headTitle = kind === "bonuses" ? (e.displayName || e.name) : e.name;
+
+        html += '<div class="azmn-insp-head"><div class="azmn-insp-htxt"><div class="azmn-insp-type">' + badge + " #" + entryIdx + '</div><div class="azmn-insp-name">' + esc(headTitle) + "</div></div>" +
+          (e.src ? '<button type="button" class="azce-btn" data-jump-line="' + e.src.line + '">L' + e.src.line + "</button>" : "") + "</div>";
+        html += renderEntryActions();
+
+        if (kind === "bonuses") {
+          html += groupStart("main", T("Параметры бонуса", "Bonus Settings"));
+          html += sc.strField("$name", "$name");
+          html += sc.strField("$res_id", "$res_id");
+          html += sc.intField(T("Очки при взятии", "Take pts"), "$pts_take", e.ptsTake, 0);
+          html += sc.intField(T("Очки при трате", "Use pts"), "$pts_out", e.ptsOut, 0);
+          html += sc.boolField(T("Шлейф полёта", "Make train"), "$make_train", e.makeTrain);
+          html += sc.intField("$train_idx", "$train_idx", e.trainIdx, 0);
+          html += groupEnd();
+
+          html += groupStart("assets", T("Модель, текстуры, звуки", "Model, Textures & Audio"));
+          html += sc.assetField(T("3D Модель", "3D Model"), "$model", "mmd", "Открыть в MMD-редакторе", "Open in MMD Workshop");
+          html += sc.textureField(T("Текстура модели", "Model texture"), "$texture");
+          html += sc.textureField(T("Иконка HUD", "HUD icon"), "$icon");
+          html += sc.assetField(T("Звук взятия", "Take sound"), "$sound_take", "aud", "Открыть в аудиоплеере", "Open in Audio Viewer");
+          html += sc.assetField(T("Звук применения", "Use sound"), "$sound_use", "aud", "Открыть в аудиоплеере", "Open in Audio Viewer");
+          html += groupEnd();
+
+          html += groupStart("fx", T("Свечение и свет", "Glow & Lighting"));
+          html += sc.colorField("$glow_color", "$glow_color", e.glow, 4);
+          html += sc.colorField("$glow_color2", "$glow_color2", e.glow2, 4);
+          html += sc.numVecField(T("Время действия", "Duration ($time)"), "$time", 1, 1, [0], [e.time], 2);
+          html += sc.colorField("$light_color", "$light_color", e.lightColor, 3);
+          html += sc.numVecField("$light_radius", "$light_radius", 1, 0.05, [0], [e.lightRadius], 3);
+          html += sc.numVecField("$bonus_light_radius", "$bonus_light_radius", 1, 0.05, [0], [e.bonusLightRadius], 3);
+          html += sc.numVecField("$burn_time", "$burn_time", 1, 0.05, [0], [e.burnTime], 3);
+          html += groupEnd();
+
+          html += groupStart("bbox", T("Коллизия ($bbox)", "Collision ($bbox)"));
+          if (editable && e.modelRel) {
+            html += '<div class="azmn-sub-row"><button type="button" class="azmn-mini-btn" data-res-act="auto-bbox">' + esc(T("Авто $bbox из MMD", "Auto $bbox from MMD")) + "</button></div>";
+          }
+          html += sc.numVecField("$bbox / min", "$bbox/$min", 3, 0.01, [-0.07, -0.07, -0.1], e.bboxMin, 3);
+          html += sc.numVecField("$bbox / max", "$bbox/$max", 3, 0.01, [0.07, 0.07, 0.1], e.bboxMax, 3);
+          html += groupEnd();
+        } else if (kind === "monsters") {
+          html += groupStart("assets", T("Модель, скины и анимация", "Model, Skins & Anim"));
+          html += sc.strField("$name", "$name");
+          html += sc.assetField(T("3D Модель", "3D Model"), "$model", "mmd", "Открыть в MMD-редакторе", "Open in MMD Workshop");
+          html += sc.textureField(T("Скин Easy", "Easy texture"), "$tex_easy");
+          html += sc.textureField(T("Скин Hard", "Hard texture"), "$tex_hard");
+          html += sc.assetField(T("Анимация", "Animation"), "$animation", "anim", "Открыть скрипт анимации", "Open animation script");
+          html += groupEnd();
+
+          html += groupStart("fx", T("Движение и частицы", "Movement & Particles"));
+          html += sc.numVecField(T("Скорость ($speed)", "Speed"), "$speed", 1, 0.05, [0.5], [e.speed], 3);
+          html += sc.numVecField(T("По ступеньке", "Step-up"), "$speed_up", 1, 0.05, [0], [e.speedUp], 3);
+          html += sc.numVecField(T("По лестнице/прыж.", "Vert speed"), "$vert_speed", 1, 0.05, [0], [e.vertSpeed], 3);
+          html += sc.colorField(T("Частицы Easy", "Part color"), "$part_color", e.partColor, 3);
+          html += sc.colorField(T("Частицы Hard", "Part hard"), "$part_color_hard", e.partColorHard, 3);
+          html += sc.numVecField("$jump", "$jump", 1, 0.05, [0], [e.jump], 3);
+          html += sc.numVecField("$jump_factor", "$jump_factor", 1, 0.05, [1], [e.jumpFactor], 3);
+          html += sc.numVecField("$fall", "$fall", 1, 0.05, [1], [e.fall], 3);
+          html += groupEnd();
+
+          html += groupStart("bbox", T("Коллизии ($bbox)", "Hitboxes ($bbox)"));
+          if (editable && e.modelRel) {
+            html += '<div class="azmn-sub-row"><button type="button" class="azmn-mini-btn" data-res-act="auto-bbox">' + esc(T("Авто $bbox из MMD", "Auto $bbox from MMD")) + "</button></div>";
+          }
+          html += sc.numVecField("$bbox / min", "$bbox/$min", 3, 0.01, [-0.08, 0, -0.1], e.bboxMin, 3);
+          html += sc.numVecField("$bbox / max", "$bbox/$max", 3, 0.01, [0.08, 0.2, 0.1], e.bboxMax, 3);
+          html += sc.numVecField("$bbox2 / min", "$bbox2/$min", 3, 0.01, [0, 0, 0], e.bbox2Min, 3);
+          html += sc.numVecField("$bbox2 / max", "$bbox2/$max", 3, 0.01, [0, 0, 0], e.bbox2Max, 3);
+          html += sc.numVecField("$obj_bbox / min", "$obj_bbox/$min", 3, 0.01, [-0.05, 0, -0.05], e.objBboxMin, 3);
+          html += sc.numVecField("$obj_bbox / max", "$obj_bbox/$max", 3, 0.01, [0.05, 0.15, 0.05], e.objBboxMax, 3);
+          html += groupEnd();
+        } else if (kind === "castles") {
+          html += groupStart("main", T("Замок и уровни", "Castle & Levels"));
+          html += sc.rowWrap(T("Название (// комм.)", "Title (// comment)"), null,
+            '<input type="text" class="azmn-inp" value="' + esc(e.name) + '" data-castle-title="1"' + (editable ? "" : " disabled") + ' spellcheck="false">');
+          html += sc.colorField(T("Цвет ауры ($color)", "Aura color"), "$color", e.color, 4);
+
+          // Editable $level list with jump-to-Level-Editor buttons
+          var lvHtml = '<div class="azmn-slist" data-castle-levels="1">';
+          for (var li = 0; li < e.levels.length; li++) {
+            var lv = e.levels[li];
+            lvHtml += '<div class="azmn-slist-row">' +
+              '<input type="text" class="azmn-inp" value="' + esc(lv) + '" data-clvl-idx="' + li + '" list="' + dlPrefix + 'lvl"' + (editable ? "" : " disabled") + ' spellcheck="false">' +
+              (lv ? '<button type="button" class="azmn-icon-btn" data-open-asset="' + esc(lv) + '" title="' + esc(T("Открыть в редакторе уровней", "Open in Level Editor")) + '">↗</button>' : "") +
+              (editable ? '<button type="button" class="azmn-icon-btn" data-clvl-del="' + li + '" title="' + esc(T("Удалить уровень", "Remove level")) + '">×</button>' : "") +
+            "</div>";
+          }
+          if (!e.levels.length) lvHtml += '<span class="azmn-mini-dim">' + esc(T("Нет уровней", "No levels")) + "</span>";
+          if (editable) lvHtml += '<button type="button" class="azmn-mini-btn" data-clvl-add="1">+ ' + esc(T("Уровень", "Level")) + "</button>";
+          lvHtml += "</div>";
+          html += sc.rowWrap(T("Уровни ($level)", "Levels ($level)"), null, lvHtml);
+          html += groupEnd();
+
+          // Castle visual image layers ($images)
+          html += groupStart("layers", T("Картинки замка (" + e.images.length + ")", "Castle Images (" + e.images.length + ")"));
+          html += '<div class="azmn-layer-list">';
+          for (var ii = 0; ii < e.images.length; ii++) {
+            var im = e.images[ii];
+            var isSel = ii === selImgIdx;
+            html += '<div class="azmn-layer-row' + (isSel ? " is-sel" : "") + '">' +
+              '<button type="button" class="azmn-layer-pick" data-cimg-pick="' + ii + '">#' + ii + " " + esc(P().baseName(im.textureRel) || T("(без текстуры)", "(no texture)")) + "</button>" +
+              (editable ? (
+                '<button type="button" class="azmn-icon-btn" data-cimg-act="up" data-cimg-idx="' + ii + '" title="' + esc(T("Ниже (раньше)", "Earlier")) + '">↑</button>' +
+                '<button type="button" class="azmn-icon-btn" data-cimg-act="down" data-cimg-idx="' + ii + '" title="' + esc(T("Выше (позже)", "Later")) + '">↓</button>' +
+                '<button type="button" class="azmn-icon-btn" data-cimg-act="del" data-cimg-idx="' + ii + '" title="' + esc(T("Удалить слой", "Delete layer")) + '">×</button>'
+              ) : "") +
+            "</div>";
+          }
+          html += "</div>";
+          if (editable) {
+            html += '<div class="azmn-sub-row">' +
+              '<button type="button" class="azmn-mini-btn" data-res-act="add-castle-img">+ ' + esc(T("Картинка", "Image")) + "</button>" +
+              (selImgIdx >= 0 && e.images[selImgIdx] ? '<button type="button" class="azmn-mini-btn" data-res-act="dup-castle-img">' + esc(T("Дубль слоя", "Dup layer")) + "</button>" : "") +
+            "</div>";
+          }
+
+          var activeImg = (selImgIdx >= 0 && e.images[selImgIdx]) ? e.images[selImgIdx] : null;
+          if (activeImg && activeImg.src) {
+            snippetSpan = activeImg.src;
+            var imSc = makeScope(activeImg.src);
+            html += '<div class="azmn-subcard">' +
+              '<div class="azmn-subcard-h"><span>$image #' + selImgIdx + "</span>" +
+                '<button type="button" class="azmn-mini-btn" data-jump-line="' + activeImg.src.line + '">L' + activeImg.src.line + "</button>" +
+              "</div>" +
+              imSc.textureField(T("Текстура", "Texture"), "$texture") +
+              imSc.numVecField(T("Позиция", "Position"), "$pos", 2, 1, [256, 470], activeImg.pos, 1) +
+              imSc.numVecField(T("Размер", "Size"), "$size", 2, 1, [128, 128], activeImg.size, 1) +
+              imSc.boolField(T("Отразить X", "Flip X"), "$horz_flip", activeImg.horzFlip) +
+              imSc.boolField(T("Отразить Y", "Flip Y"), "$vert_flip", activeImg.vertFlip) +
+              imSc.boolField("$unreg_only", "$unreg_only", activeImg.unregOnly) +
+            "</div>";
+          }
+          html += groupEnd();
+        }
+      }
+
+      html += renderSnippet(snippetSpan);
+      elContainer.innerHTML = html;
+      elContainer.scrollTop = scrollTop;
+      drawTextureThumbsFor(elContainer, assetStore);
+    }
+
+    function resolveSpan(el) {
+      var idStr = el ? el.getAttribute("data-sp") : null;
+      if (idStr == null) return null;
+      var id = parseInt(idStr, 10);
+      return spanRegistry[id] || null;
+    }
+
+    function commitSpan(sp, props) {
+      if (!sp || !props || !props.length) return;
+      if (typeof callbacks.onCommitProps === "function") {
+        callbacks.onCommitProps(sp, props);
+      }
+    }
+
+    function collectCastleLevels(wrapEl, dropIdx, addBlank) {
+      var inputs = wrapEl.querySelectorAll("input[data-clvl-idx]");
+      var out = [];
+      for (var i = 0; i < inputs.length; i++) {
+        if (i === dropIdx) continue;
+        out.push(inputs[i].value || "");
+      }
+      if (addBlank) out.push("");
+      if (typeof callbacks.onSetCastleLevels === "function") {
+        callbacks.onSetCastleLevels(out);
+      }
+    }
+
+    elContainer.addEventListener("click", function (ev) {
+      var t = ev.target;
+      if (!t || !t.closest) return;
+
+      var grpBtn = t.closest("[data-rinsp-grp]");
+      if (grpBtn) {
+        var gid = grpBtn.getAttribute("data-rinsp-grp");
+        groupOpen[gid] = !(groupOpen[gid] !== false);
+        var wrap = grpBtn.parentNode;
+        var body = wrap ? wrap.querySelector(".azmn-ig-body") : null;
+        var caret = grpBtn.querySelector(".azmn-ig-caret");
+        if (body) body.classList.toggle("hidden", !groupOpen[gid]);
+        if (caret) caret.textContent = groupOpen[gid] ? "▾" : "▸";
+        return;
+      }
+
+      var rmBtn = t.closest("[data-rinsp-rm]");
+      if (rmBtn) {
+        ev.stopPropagation();
+        commitSpan(resolveSpan(rmBtn), [[rmBtn.getAttribute("data-rinsp-rm"), E().REMOVE]]);
+        return;
+      }
+
+      var delSp = t.closest("[data-del-span]");
+      if (delSp && typeof callbacks.onDeleteSpan === "function") {
+        var sp = spanRegistry[parseInt(delSp.getAttribute("data-del-span"), 10)];
+        if (sp) callbacks.onDeleteSpan(sp);
+        return;
+      }
+
+      var actBtn = t.closest("[data-res-act]");
+      if (actBtn && typeof callbacks.onAction === "function") {
+        callbacks.onAction(actBtn.getAttribute("data-res-act"));
+        return;
+      }
+
+      var cimgPick = t.closest("[data-cimg-pick]");
+      if (cimgPick && typeof callbacks.onSelectCastleImage === "function") {
+        callbacks.onSelectCastleImage(parseInt(cimgPick.getAttribute("data-cimg-pick"), 10));
+        return;
+      }
+
+      var cimgAct = t.closest("[data-cimg-act]");
+      if (cimgAct && typeof callbacks.onCastleImageAction === "function") {
+        callbacks.onCastleImageAction(cimgAct.getAttribute("data-cimg-act"), parseInt(cimgAct.getAttribute("data-cimg-idx"), 10));
+        return;
+      }
+
+      var clvlAdd = t.closest("[data-clvl-add]");
+      if (clvlAdd) {
+        var w1 = clvlAdd.closest("[data-castle-levels]");
+        if (w1) collectCastleLevels(w1, -1, true);
+        return;
+      }
+
+      var clvlDel = t.closest("[data-clvl-del]");
+      if (clvlDel) {
+        var w2 = clvlDel.closest("[data-castle-levels]");
+        if (w2) collectCastleLevels(w2, parseInt(clvlDel.getAttribute("data-clvl-del"), 10), false);
+        return;
+      }
+
+      var lineRow = t.closest(".azmn-sc-line[data-jump-line]");
+      if (lineRow && typeof callbacks.onJumpLine === "function") {
+        callbacks.onJumpLine(parseInt(lineRow.getAttribute("data-jump-line"), 10));
+      }
+    });
+
+    elContainer.addEventListener("change", function (ev) {
+      var el = ev.target;
+      if (!el || el.disabled) return;
+
+      if (el.hasAttribute("data-castle-title")) {
+        if (typeof callbacks.onSetCastleTitle === "function") callbacks.onSetCastleTitle(el.value);
+        return;
+      }
+
+      if (el.hasAttribute("data-clvl-idx")) {
+        var w = el.closest("[data-castle-levels]");
+        if (w) collectCastleLevels(w, -1, false);
+        return;
+      }
+
+      var sp = resolveSpan(el);
+      if (!sp) return;
+
+      if (el.hasAttribute("data-rinsp-str")) {
+        commitSpan(sp, [[el.getAttribute("data-rinsp-str"), E().quoteStr(el.value)]]);
+        return;
+      }
+      if (el.hasAttribute("data-rinsp-bool")) {
+        commitSpan(sp, [[el.getAttribute("data-rinsp-bool"), el.checked ? "1" : "0"]]);
+        return;
+      }
+      if (el.hasAttribute("data-rinsp-int")) {
+        var minStr = el.getAttribute("data-rinsp-min");
+        var v = parseInt(el.value, 10);
+        if (!isFinite(v)) v = 0;
+        if (minStr !== "" && minStr != null) v = Math.max(parseInt(minStr, 10), v);
+        commitSpan(sp, [[el.getAttribute("data-rinsp-int"), String(v)]]);
+        return;
+      }
+      if (el.hasAttribute("data-rinsp-vec")) {
+        var vk = el.getAttribute("data-rinsp-vec");
+        var vc = parseInt(el.getAttribute("data-rinsp-vc"), 10) || 2;
+        var vd = parseInt(el.getAttribute("data-rinsp-vd"), 10);
+        if (!isFinite(vd)) vd = 3;
+        var row = el.closest(".azmn-vec");
+        var vecInputs = row ? row.querySelectorAll('input[data-rinsp-vec="' + vk + '"]') : [];
+        var vals = [];
+        for (var i = 0; i < vc; i++) {
+          var nv = vecInputs[i] ? parseFloat(vecInputs[i].value) : 0;
+          vals.push(isFinite(nv) ? nv : 0);
+        }
+        commitSpan(sp, [[vk, E().joinFloats(vals, vc, vd)]]);
+        return;
+      }
+      if (el.hasAttribute("data-rinsp-col") || el.hasAttribute("data-rinsp-cola")) {
+        var ck = el.getAttribute("data-rinsp-col") || el.getAttribute("data-rinsp-cola");
+        var cRow = el.closest(".azmn-col-row");
+        var pick = cRow ? cRow.querySelector('input[data-rinsp-col="' + ck + '"]') : null;
+        var alpha = cRow ? cRow.querySelector('input[data-rinsp-cola="' + ck + '"]') : null;
+        var ch = pick ? (parseInt(pick.getAttribute("data-rinsp-ch"), 10) || 4) : 4;
+        var rgb = hexToRgb01(pick ? pick.value : "#ffffff");
+        if (ch === 3) {
+          commitSpan(sp, [[ck, E().joinFloats([rgb[0], rgb[1], rgb[2]], 3, 3)]]);
+        } else {
+          var a = alpha ? clamp01(parseFloat(alpha.value)) : 1;
+          commitSpan(sp, [[ck, E().joinFloats([rgb[0], rgb[1], rgb[2], a], 4, 3)]]);
+        }
+      }
+    });
+
+    return {
+      render: render,
+      refreshThumbs: function (assetStore) { drawTextureThumbsFor(elContainer, assetStore); },
+      invalidateCatalog: function () { catalogCache = null; }
+    };
+  }
+
   win.AzMenuInspector = {
-    createInspector: createInspector
+    createInspector: createInspector,
+    createResourceInspector: createResourceInspector
   };
 })(window);

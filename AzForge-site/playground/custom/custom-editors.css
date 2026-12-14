@@ -5996,7 +5996,94 @@ body[data-theme="light"] .azmn-thumb {
 .azmn-sc-str { color: #fbbf24; }
 .azmn-sc-com { color: #64748b; font-style: italic; }
 
-/* Light theme overrides for Menu Constructor */
+/* Resource Editor Subcards & Castle Layer List */
+.azmn-subcard {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(8, 13, 24, 0.56);
+}
+
+.azmn-subcard-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: #7dd3fc;
+}
+
+.azmn-layer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.azmn-layer-row {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  border-radius: 4px;
+  padding: 1px 2px;
+}
+
+.azmn-layer-row.is-sel {
+  background: rgba(56, 189, 248, 0.16);
+}
+
+.azmn-layer-pick {
+  flex: 1 1 0;
+  min-width: 0;
+  text-align: left;
+  padding: 3px 6px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: #cbd5e1;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.azmn-layer-row.is-sel .azmn-layer-pick {
+  color: #e0f2fe;
+  font-weight: 600;
+}
+
+.azmn-layer-pick:hover {
+  background: rgba(148, 163, 184, 0.1);
+}
+
+/* Light theme overrides for Menu & Resource Editors */
+body[data-theme="light"] .azmn-subcard {
+  background: rgba(241, 245, 249, 0.72);
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+body[data-theme="light"] .azmn-subcard-h {
+  color: #0369a1;
+}
+
+body[data-theme="light"] .azmn-layer-pick {
+  color: #334155;
+}
+
+body[data-theme="light"] .azmn-layer-row.is-sel {
+  background: rgba(2, 132, 199, 0.14);
+}
+
+body[data-theme="light"] .azmn-layer-row.is-sel .azmn-layer-pick {
+  color: #0369a1;
+}
+
 body[data-theme="light"] .azmn-step-sel,
 body[data-theme="light"] .azmn-inp,
 body[data-theme="light"] .azmn-choice-btn,

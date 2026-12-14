@@ -1032,6 +1032,42 @@
     ctx.restore();
   }
 
+  function drawDesignPlaceholder(ctx, x, y, w, h, label, color) {
+    var cw = Math.max(8, w);
+    var ch = Math.max(8, h);
+    ctx.save();
+    ctx.fillStyle = "rgba(15, 23, 42, 0.58)";
+    ctx.fillRect(x, y, cw, ch);
+    ctx.strokeStyle = color || "rgba(56, 189, 248, 0.72)";
+    ctx.lineWidth = 1.25;
+    ctx.setLineDash([4, 3]);
+    ctx.strokeRect(x + 0.5, y + 0.5, Math.max(2, cw - 1), Math.max(2, ch - 1));
+    ctx.setLineDash([]);
+    if (label && cw >= 24 && ch >= 14) {
+      ctx.fillStyle = color || "#7dd3fc";
+      ctx.font = "600 10px 'JetBrains Mono', monospace";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label.slice(0, 18), x + cw * 0.5, y + ch * 0.5);
+    }
+    ctx.restore();
+  }
+
+  function getHandlePoints(hb) {
+    var x0 = hb.x, y0 = hb.y, x1 = hb.x + hb.w, y1 = hb.y + hb.h;
+    var mx = (x0 + x1) * 0.5, my = (y0 + y1) * 0.5;
+    return [
+      { dir: "TL", cursor: "nwse-resize", x: x0, y: y0 },
+      { dir: "T",  cursor: "ns-resize",   x: mx, y: y0 },
+      { dir: "TR", cursor: "nesw-resize", x: x1, y: y0 },
+      { dir: "R",  cursor: "ew-resize",   x: x1, y: my },
+      { dir: "BR", cursor: "nwse-resize", x: x1, y: y1 },
+      { dir: "B",  cursor: "ns-resize",   x: mx, y: y1 },
+      { dir: "BL", cursor: "nesw-resize", x: x0, y: y1 },
+      { dir: "L",  cursor: "ew-resize",   x: x0, y: my }
+    ];
+  }
+
   /* ---------- Interactive 640x480 Menu Preview Session ---------- */
   function createMenuPreviewSession(assetStore) {
     var doc = null;
@@ -1454,42 +1490,6 @@
         return { font: sFont, lines: laid, minX: px, minY: baseY - ph, maxX: px + pw, maxY: baseY, placeholder: true };
       }
       return { font: sFont, lines: laid, minX: bMinX, minY: bMinY, maxX: bMaxX, maxY: bMaxY, placeholder: false };
-    }
-
-    function drawDesignPlaceholder(ctx, x, y, w, h, label, color) {
-      var cw = Math.max(8, w);
-      var ch = Math.max(8, h);
-      ctx.save();
-      ctx.fillStyle = "rgba(15, 23, 42, 0.58)";
-      ctx.fillRect(x, y, cw, ch);
-      ctx.strokeStyle = color || "rgba(56, 189, 248, 0.72)";
-      ctx.lineWidth = 1.25;
-      ctx.setLineDash([4, 3]);
-      ctx.strokeRect(x + 0.5, y + 0.5, Math.max(2, cw - 1), Math.max(2, ch - 1));
-      ctx.setLineDash([]);
-      if (label && cw >= 24 && ch >= 14) {
-        ctx.fillStyle = color || "#7dd3fc";
-        ctx.font = "600 10px 'JetBrains Mono', monospace";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(label.slice(0, 18), x + cw * 0.5, y + ch * 0.5);
-      }
-      ctx.restore();
-    }
-
-    function getHandlePoints(hb) {
-      var x0 = hb.x, y0 = hb.y, x1 = hb.x + hb.w, y1 = hb.y + hb.h;
-      var mx = (x0 + x1) * 0.5, my = (y0 + y1) * 0.5;
-      return [
-        { dir: "TL", cursor: "nwse-resize", x: x0, y: y0 },
-        { dir: "T",  cursor: "ns-resize",   x: mx, y: y0 },
-        { dir: "TR", cursor: "nesw-resize", x: x1, y: y0 },
-        { dir: "R",  cursor: "ew-resize",   x: x1, y: my },
-        { dir: "BR", cursor: "nwse-resize", x: x1, y: y1 },
-        { dir: "B",  cursor: "ns-resize",   x: mx, y: y1 },
-        { dir: "BL", cursor: "nesw-resize", x: x0, y: y1 },
-        { dir: "L",  cursor: "ew-resize",   x: x0, y: my }
-      ];
     }
 
     function render(ctx, viewW, viewH, tSec, dt, opts) {
@@ -2474,8 +2474,9 @@
         ctx.globalCompositeOperation = "lighter";
         drawImageRotated(ctx, g1Img, cx, cy, gw * 0.5, gh * 0.5, ang, gc[3]);
         if (g2 && g2.ready) {
-          var g2Img = assetStore.getTextureCanvas(g2, { r: gc[0] * 0.72, g: gc[1] * 0.72, b: gc[2] * 0.72, lumaAlpha: true });
-          drawImageRotated(ctx, g2Img, cx, cy, gw * 0.52, gh * 0.52, ang + 0.14, gc[3] * 0.55);
+          var gc2 = entry.hasGlow2 ? entry.glow2 : [gc[0] * 0.72, gc[1] * 0.72, gc[2] * 0.72, gc[3] * 0.55];
+          var g2Img = assetStore.getTextureCanvas(g2, { r: gc2[0], g: gc2[1], b: gc2[2], lumaAlpha: true });
+          drawImageRotated(ctx, g2Img, cx, cy, gw * 0.52, gh * 0.52, ang + 0.14, gc2[3] != null ? gc2[3] * 0.7 : 0.55);
         }
         ctx.restore();
       }
@@ -2490,6 +2491,17 @@
         : null;
       var autoYaw = state.autoSpin ? (state.yaw + tSec * 0.9) : state.yaw;
       renderOrbitModelToCtx(ctx, modelPane, mdl, mTex, autoYaw, state.pitch, state.zoom, -1, -1, 0, boxes);
+    } else {
+      ctx.save();
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.3)";
+      ctx.setLineDash([5, 4]);
+      ctx.strokeRect(cx - 64, cy - 42, 128, 84);
+      ctx.fillStyle = "#64748b";
+      ctx.font = "600 11px 'JetBrains Mono', monospace";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("No $model", cx, cy);
+      ctx.restore();
     }
 
     // Right-side $icon card
@@ -2611,6 +2623,17 @@
       if (state.showObjBbox && entry.hasObjBbox) boxes.push({ min: entry.objBboxMin, max: entry.objBboxMax, color: [0.78, 0.36, 1.0, 1] });
       var totalYaw = monsterFrontYaw(entry) + (state.yaw || 0);
       renderOrbitModelToCtx(ctx, pane, mdl, mTex, totalYaw, state.pitch, state.zoom, frameLo, frameHi, frameLerp, boxes);
+    } else if (!state.dieActive) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.3)";
+      ctx.setLineDash([5, 4]);
+      ctx.strokeRect(cx - 64, cy - 42, 128, 84);
+      ctx.fillStyle = "#64748b";
+      ctx.font = "600 11px 'JetBrains Mono', monospace";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("No $model", cx, cy);
+      ctx.restore();
     }
 
     if (state.dieActive && state.particles.length) {
@@ -2639,7 +2662,8 @@
   }
 
   /* ---------- Resource Preview 3: castles_list.txt ---------- */
-  function renderCastleResPreview(ctx, cssW, cssH, entry, assetStore) {
+  function renderCastleResPreview(ctx, cssW, cssH, entry, assetStore, opts) {
+    opts = opts || {};
     ctx.fillStyle = "#0b101b";
     ctx.fillRect(0, 0, cssW, cssH);
     var scale = Math.min(cssW / GAME_W, cssH / GAME_H);
@@ -2648,7 +2672,9 @@
     var areaX = Math.floor((cssW - areaW) * 0.5);
     var areaY = Math.floor((cssH - areaH) * 0.5);
     drawGameAreaBackground(ctx, areaX, areaY, areaW, areaH);
-    if (!entry) return;
+    var hitBoxes = [];
+    var activeHandles = [];
+    if (!entry) return { areaX: areaX, areaY: areaY, areaW: areaW, areaH: areaH, scale: scale, hitBoxes: hitBoxes, activeHandles: activeHandles };
 
     ctx.save();
     ctx.beginPath();
@@ -2668,17 +2694,90 @@
 
     for (var i = 0; i < entry.images.length; i++) {
       var img = entry.images[i];
-      var tex = assetStore.getTexture(img.textureRel);
+      var tex = img.textureRel ? assetStore.getTexture(img.textureRel) : null;
       var sx = Math.floor(areaX + img.pos[0] * scale);
       var sy = Math.floor(areaY + (GAME_H - img.pos[1]) * scale);
-      var sw = img.size[0] * scale;
-      var sh = img.size[1] * scale;
+      var sw = Math.max(16 * scale, img.size[0] * scale);
+      var sh = Math.max(16 * scale, img.size[1] * scale);
       if (tex && tex.ready && tex.canvas && sw > 0 && sh > 0) {
         drawImageFlipped(ctx, tex.canvas, sx, sy, sw, sh, img.horzFlip, img.vertFlip);
+      } else {
+        drawDesignPlaceholder(ctx, sx, sy, sw, sh, img.textureRel ? baseName(img.textureRel) : ("$image #" + i));
       }
+      hitBoxes.push({
+        index: i,
+        x: sx, y: sy, w: sw, h: sh,
+        label: img.textureRel ? baseName(img.textureRel) : ("image #" + i)
+      });
     }
     ctx.restore();
-    drawGameAreaGrid(ctx, areaX, areaY, scale, 100);
+
+    drawGameAreaGrid(ctx, areaX, areaY, scale, opts.showGrid ? (opts.gridStep || 50) : 0);
+
+    // Optional all-bounds outlines
+    if (opts.showBounds) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.45)";
+      ctx.setLineDash([4, 3]);
+      ctx.lineWidth = 1;
+      for (var bi = 0; bi < hitBoxes.length; bi++) {
+        var b = hitBoxes[bi];
+        ctx.strokeRect(b.x + 0.5, b.y + 0.5, Math.max(1, b.w - 1), Math.max(1, b.h - 1));
+      }
+      ctx.restore();
+    }
+
+    // Active castle image selection outline + 8 resize handles
+    var selIdx = opts.selectedImgIdx != null ? opts.selectedImgIdx : -1;
+    if (selIdx >= 0 && selIdx < hitBoxes.length) {
+      var sb = hitBoxes[selIdx];
+      ctx.save();
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(sb.x + 0.5, sb.y + 0.5, Math.max(1, sb.w - 1), Math.max(1, sb.h - 1));
+      var lbl = "IMG #" + selIdx + ": " + sb.label;
+      ctx.font = "600 10px 'JetBrains Mono', monospace";
+      var tw = ctx.measureText(lbl).width + 10;
+      var ly = sb.y - 17 >= 4 ? (sb.y - 17) : (sb.y + 3);
+      ctx.fillStyle = "rgba(8, 17, 32, 0.9)";
+      ctx.fillRect(sb.x, ly, tw, 15);
+      ctx.fillStyle = "#bae6fd";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(lbl, sb.x + 5, ly + 8);
+
+      var pts = getHandlePoints(sb);
+      for (var hi = 0; hi < pts.length; hi++) {
+        var pt = pts[hi];
+        activeHandles.push(pt);
+        ctx.fillStyle = "#f0f9ff";
+        ctx.strokeStyle = "#0284c7";
+        ctx.lineWidth = 1.5;
+        ctx.fillRect(pt.x - 4, pt.y - 4, 8, 8);
+        ctx.strokeRect(pt.x - 4, pt.y - 4, 8, 8);
+      }
+      ctx.restore();
+    }
+
+    if (opts.hudText) {
+      ctx.save();
+      ctx.font = "600 10.5px 'JetBrains Mono', monospace";
+      var htw = ctx.measureText(opts.hudText).width + 14;
+      var hxP = clamp((opts.hudX || 0) + 14, 6, Math.max(6, cssW - htw - 6));
+      var hyP = clamp((opts.hudY || 0) + 14, 6, Math.max(6, cssH - 26));
+      ctx.fillStyle = "rgba(10, 18, 34, 0.94)";
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.65)";
+      ctx.lineWidth = 1;
+      ctx.fillRect(hxP, hyP, htw, 20);
+      ctx.strokeRect(hxP + 0.5, hyP + 0.5, htw - 1, 19);
+      ctx.fillStyle = "#e0f2fe";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(opts.hudText, hxP + 7, hyP + 10);
+      ctx.restore();
+    }
+
+    return { areaX: areaX, areaY: areaY, areaW: areaW, areaH: areaH, scale: scale, hitBoxes: hitBoxes, activeHandles: activeHandles };
   }
 
   /* ---------- Mini Thumbnails for Resource Lists (3D Models & Castles) ---------- */

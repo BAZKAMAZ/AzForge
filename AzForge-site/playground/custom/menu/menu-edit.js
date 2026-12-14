@@ -908,6 +908,388 @@
     return { changed: next !== text, text: next, nextIndex: targetIdx };
   }
 
+  /* ---------- Resource Script Operations (bonus_res / monster_res / castles_list) ---------- */
+  function uniqueResourceKey(entries, field, base) {
+    var used = Object.create(null);
+    for (var i = 0; i < (entries || []).length; i++) {
+      var v = entries[i] && entries[i][field];
+      if (v) used[String(v).toLowerCase()] = true;
+    }
+    var cand = base;
+    var n = 2;
+    while (used[cand.toLowerCase()]) cand = base + "_" + (n++);
+    return cand;
+  }
+
+  function uniqueCastleTitle(entries, base) {
+    var used = Object.create(null);
+    for (var i = 0; i < (entries || []).length; i++) {
+      var v = entries[i] && entries[i].name;
+      if (v) used[String(v).trim().toLowerCase()] = true;
+    }
+    var cand = base;
+    var n = 2;
+    while (used[cand.toLowerCase()]) cand = base + " " + (n++);
+    return cand;
+  }
+
+  function castleOuterStart(entry) {
+    if (!entry || !entry.src) return 0;
+    if (entry.titleSpan && entry.titleSpan.start < entry.src.start) {
+      return entry.titleSpan.start;
+    }
+    return entry.src.start;
+  }
+
+  function insertIntoBlockEnd(text, blockSpan, snippet, lb) {
+    var insertAt = blockSpan.innerEnd;
+    while (insertAt > blockSpan.innerBegin && (text.charCodeAt(insertAt - 1) === 32 || text.charCodeAt(insertAt - 1) === 9)) {
+      insertAt--;
+    }
+    var needLeadingNl = insertAt > blockSpan.innerBegin && text.charCodeAt(insertAt - 1) !== 10;
+    return text.slice(0, insertAt) + (needLeadingNl ? lb : "") + snippet + text.slice(insertAt);
+  }
+
+  function addResourceEntry(text, kind, parsed) {
+    var src = String(text || "");
+    var lb = detectLineBreak(src);
+    var entries = (parsed && parsed.entries) || [];
+    var snippet = "";
+    var rootKey = "";
+    var rootSpan = null;
+
+    if (kind === "bonuses") {
+      var bName = uniqueResourceKey(entries, "name", "bonus_new");
+      rootKey = "$bonuses";
+      rootSpan = parsed ? parsed.bonusesSpan : null;
+      snippet =
+        lb +
+        "\t$bonus" + lb +
+        "\t{" + lb +
+        "\t\t$name " + quoteStr(bName) + lb +
+        "\t\t$texture \"\"" + lb +
+        "\t\t$model \"\"" + lb +
+        "\t\t$glow_color 1 1 1 1" + lb +
+        "\t\t$pts_take 10" + lb +
+        "\t\t$make_train 1" + lb +
+        "\t\t$bbox" + lb +
+        "\t\t{" + lb +
+        "\t\t\t$min -0.07 -0.07 -0.1" + lb +
+        "\t\t\t$max 0.07 0.07 0.1" + lb +
+        "\t\t}" + lb +
+        "\t}" + lb;
+    } else if (kind === "monsters") {
+      var mName = uniqueResourceKey(entries, "name", "monster_new");
+      rootKey = "$monsters";
+      rootSpan = parsed ? parsed.monstersSpan : null;
+      snippet =
+        lb +
+        "\t$monster" + lb +
+        "\t{" + lb +
+        "\t\t$name " + quoteStr(mName) + lb +
+        "\t\t$tex_easy \"\"" + lb +
+        "\t\t$tex_hard \"\"" + lb +
+        "\t\t$model \"\"" + lb +
+        "\t\t$animation \"\"" + lb +
+        "\t\t$speed 0.5" + lb +
+        "\t\t$part_color 1 1 1" + lb +
+        "\t\t$part_color_hard 1 0.5 0.2" + lb +
+        "\t\t$bbox" + lb +
+        "\t\t{" + lb +
+        "\t\t\t$min -0.08 0 -0.1" + lb +
+        "\t\t\t$max 0.08 0.2 0.1" + lb +
+        "\t\t}" + lb +
+        "\t\t$obj_bbox" + lb +
+        "\t\t{" + lb +
+        "\t\t\t$min -0.06 0 -0.08" + lb +
+        "\t\t\t$max 0.06 0.18 0.08" + lb +
+        "\t\t}" + lb +
+        "\t}" + lb;
+    } else if (kind === "castles") {
+      var cTitle = uniqueCastleTitle(entries, "NEW CASTLE");
+      var tail = (src.length && src.charCodeAt(src.length - 1) !== 10) ? lb : "";
+      snippet =
+        tail + lb +
+        "// " + cTitle + lb +
+        "$castle" + lb +
+        "{" + lb +
+        "\t$level \"levels/level_1.txt\"" + lb + lb +
+        "\t$color 1 1 1 1" + lb + lb +
+        "\t$images" + lb +
+        "\t{" + lb +
+        "\t\t$image" + lb +
+        "\t\t{" + lb +
+        "\t\t\t$texture \"\"" + lb +
+        "\t\t\t$pos 256 470" + lb +
+        "\t\t\t$size 128 128" + lb +
+        "\t\t\t$unreg_only 0" + lb +
+        "\t\t}" + lb +
+        "\t}" + lb +
+        "}" + lb;
+      return { changed: true, text: src + snippet, nextIndex: entries.length };
+    } else {
+      return { changed: false, text: src, nextIndex: -1 };
+    }
+
+    var nextText;
+    if (rootSpan && rootSpan.innerEnd != null) {
+      nextText = insertIntoBlockEnd(src, rootSpan, snippet, lb);
+    } else {
+      var tail2 = (src.length && src.charCodeAt(src.length - 1) !== 10) ? lb : "";
+      nextText = src + tail2 + lb + rootKey + lb + "{" + snippet + "}" + lb;
+    }
+    return { changed: nextText !== src, text: nextText, nextIndex: entries.length };
+  }
+
+  function duplicateResourceEntry(text, kind, parsed, index) {
+    var entries = (parsed && parsed.entries) || [];
+    var entry = entries[index];
+    if (!text || !entry || !entry.src) return { changed: false, text: text || "", nextIndex: index };
+    var lb = detectLineBreak(text);
+    var sp = entry.src;
+
+    if (kind === "castles") {
+      var cloneTitle = uniqueCastleTitle(entries, (entry.name || "CASTLE") + " COPY");
+      var rawBlock = text.slice(sp.start, sp.end);
+      var ins = lb + lb + "// " + cloneTitle + lb + rawBlock;
+      var outC = text.slice(0, sp.end) + ins + text.slice(sp.end);
+      return { changed: outC !== text, text: outC, nextIndex: index + 1 };
+    }
+
+    var lineStart = sp.start;
+    while (lineStart > 0 && (text.charCodeAt(lineStart - 1) === 32 || text.charCodeAt(lineStart - 1) === 9)) lineStart--;
+    var outerIndent = text.slice(lineStart, sp.start);
+    var prefix = text.slice(sp.start, sp.innerBegin);
+    var inner = text.slice(sp.innerBegin, sp.innerEnd);
+    var suffix = text.slice(sp.innerEnd, sp.end);
+
+    if (kind === "bonuses") {
+      var resProp = findBlockProp(inner, "$res_id");
+      if (resProp.found && resProp.value) {
+        var nextResId = uniqueResourceKey(entries, "resId", resProp.value + "_copy");
+        inner = setBlockProp(inner, "$res_id", quoteStr(nextResId));
+      } else {
+        var nextBName = uniqueResourceKey(entries, "name", (entry.name || "bonus") + "_copy");
+        inner = setBlockProp(inner, "$name", quoteStr(nextBName));
+      }
+    } else if (kind === "monsters") {
+      var nextMName = uniqueResourceKey(entries, "name", (entry.name || "monster") + "_copy");
+      inner = setBlockProp(inner, "$name", quoteStr(nextMName));
+    }
+
+    var out = text.slice(0, sp.end) + lb + lb + outerIndent + prefix + inner + suffix + text.slice(sp.end);
+    return { changed: out !== text, text: out, nextIndex: index + 1 };
+  }
+
+  function deleteSpanBlock(text, span) {
+    if (!text || !span || span.start == null || span.end == null) return { changed: false, text: text || "" };
+    var r = expandOuterRangeForDeletion(text, span.start, span.end);
+    var out = text.slice(0, r.start) + text.slice(r.end);
+    return { changed: out !== text, text: out };
+  }
+
+  function deleteResourceEntry(text, kind, parsed, index) {
+    var entries = (parsed && parsed.entries) || [];
+    var entry = entries[index];
+    if (!text || !entry || !entry.src) return { changed: false, text: text || "", nextIndex: index };
+    var start = (kind === "castles") ? castleOuterStart(entry) : entry.src.start;
+    var r = expandOuterRangeForDeletion(text, start, entry.src.end);
+    var out = text.slice(0, r.start) + text.slice(r.end);
+    var nextIdx = Math.max(0, Math.min(index, entries.length - 2));
+    return { changed: out !== text, text: out, nextIndex: nextIdx };
+  }
+
+  function reorderResourceEntry(text, kind, parsed, index, delta) {
+    var entries = (parsed && parsed.entries) || [];
+    var targetIdx = index + (delta > 0 ? 1 : -1);
+    if (!text || !delta || index < 0 || targetIdx < 0 || index >= entries.length || targetIdx >= entries.length) {
+      return { changed: false, text: text || "", nextIndex: index };
+    }
+    var a = entries[index];
+    var b = entries[targetIdx];
+    if (!a.src || !b.src) return { changed: false, text: text, nextIndex: index };
+
+    var aStart = (kind === "castles") ? castleOuterStart(a) : a.src.start;
+    var bStart = (kind === "castles") ? castleOuterStart(b) : b.src.start;
+    var firstStart = aStart < bStart ? aStart : bStart;
+    var firstEnd = aStart < bStart ? a.src.end : b.src.end;
+    var secondStart = aStart < bStart ? bStart : aStart;
+    var secondEnd = aStart < bStart ? b.src.end : a.src.end;
+    if (firstEnd > secondStart) return { changed: false, text: text, nextIndex: index };
+
+    var firstTxt = text.slice(firstStart, firstEnd);
+    var secondTxt = text.slice(secondStart, secondEnd);
+    var next = text.slice(0, firstStart) + secondTxt + text.slice(firstEnd, secondStart) + firstTxt + text.slice(secondEnd);
+    return { changed: next !== text, text: next, nextIndex: targetIdx };
+  }
+
+  function setCastleTitle(text, entry, newTitle) {
+    if (!text || !entry || !entry.src) return { changed: false, text: text || "" };
+    var clean = String(newTitle || "").replace(/[\r\n]+/g, " ").trim();
+    var lb = detectLineBreak(text);
+    if (entry.titleSpan) {
+      if (!clean) {
+        var r = expandOuterRangeForDeletion(text, entry.titleSpan.start, entry.titleSpan.end);
+        var removed = text.slice(0, r.start) + text.slice(r.end);
+        return { changed: removed !== text, text: removed };
+      }
+      var rep = text.slice(0, entry.titleSpan.start) + "// " + clean + text.slice(entry.titleSpan.end);
+      return { changed: rep !== text, text: rep };
+    }
+    if (!clean) return { changed: false, text: text };
+    var lineStart = entry.src.start;
+    while (lineStart > 0 && text.charCodeAt(lineStart - 1) !== 10) lineStart--;
+    var ins = "// " + clean + lb;
+    var out = text.slice(0, lineStart) + ins + text.slice(lineStart);
+    return { changed: out !== text, text: out };
+  }
+
+  function setCastleLevels(text, entry, levelsArr) {
+    if (!text || !entry || !entry.src) return { changed: false, text: text || "" };
+    var inner = text.slice(entry.src.innerBegin, entry.src.innerEnd);
+    var lb = detectLineBreak(inner);
+    var indent = detectIndent(inner, "\t");
+
+    // Remove all existing top-level $level directives, remembering position of the first one
+    var firstPos = -1;
+    var cur = inner;
+    var guard = 0;
+    while (guard++ < 200) {
+      var p = findBlockProp(cur, "$level");
+      if (!p.found) break;
+      if (firstPos === -1) firstPos = p.keyOffset;
+      cur = eraseProp(cur, p.keyOffset, p.end);
+    }
+
+    var lines = [];
+    for (var i = 0; i < (levelsArr || []).length; i++) {
+      var v = String(levelsArr[i] || "").trim();
+      lines.push(indent + "$level " + quoteStr(v));
+    }
+    var blockStr = lines.length ? (lb + lines.join(lb)) : "";
+
+    var nextInner;
+    if (blockStr) {
+      if (firstPos !== -1) {
+        // Insert right before the line where the first $level used to be
+        var at = Math.min(firstPos, cur.length);
+        while (at > 0 && cur.charCodeAt(at - 1) !== 10) at--;
+        if (at > 0 && cur.charCodeAt(at - 1) === 10) at--;
+        if (at > 0 && cur.charCodeAt(at - 1) === 13) at--;
+        nextInner = cur.slice(0, at) + blockStr + cur.slice(at);
+      } else {
+        nextInner = blockStr + cur;
+      }
+    } else {
+      nextInner = cur;
+    }
+
+    var out = text.slice(0, entry.src.innerBegin) + nextInner + text.slice(entry.src.innerEnd);
+    return { changed: out !== text, text: out };
+  }
+
+  function addCastleImage(text, entry, opts) {
+    if (!text || !entry || !entry.src) return { changed: false, text: text || "", imgIndex: -1 };
+    opts = opts || {};
+    var lb = detectLineBreak(text);
+    var gx = opts.x != null ? Math.round(opts.x) : 256;
+    var gy = opts.y != null ? Math.round(opts.y) : 470;
+    var w = opts.w != null ? Math.round(opts.w) : 128;
+    var h = opts.h != null ? Math.round(opts.h) : 128;
+    var tex = opts.texture || "";
+    var snippet =
+      lb +
+      "\t\t$image" + lb +
+      "\t\t{" + lb +
+      "\t\t\t$texture " + quoteStr(tex) + lb +
+      "\t\t\t$pos " + gx + " " + gy + lb +
+      "\t\t\t$size " + w + " " + h + lb +
+      "\t\t\t$unreg_only 0" + lb +
+      "\t\t}" + lb;
+
+    var nextText;
+    if (entry.imagesSpan && entry.imagesSpan.innerEnd != null) {
+      nextText = insertIntoBlockEnd(text, entry.imagesSpan, snippet, lb);
+    } else {
+      var imgBlock = lb + "\t$images" + lb + "\t{" + snippet + "\t}" + lb;
+      nextText = insertIntoBlockEnd(text, entry.src, imgBlock, lb);
+    }
+    return { changed: nextText !== text, text: nextText, imgIndex: (entry.images || []).length };
+  }
+
+  function duplicateCastleImage(text, entry, imgIdx, dx, dy) {
+    var imgs = (entry && entry.images) || [];
+    var im = imgs[imgIdx];
+    if (!text || !im || !im.src) return { changed: false, text: text || "", imgIndex: imgIdx };
+    var lb = detectLineBreak(text);
+    var sp = im.src;
+    var lineStart = sp.start;
+    while (lineStart > 0 && (text.charCodeAt(lineStart - 1) === 32 || text.charCodeAt(lineStart - 1) === 9)) lineStart--;
+    var outerIndent = text.slice(lineStart, sp.start);
+    var prefix = text.slice(sp.start, sp.innerBegin);
+    var inner = text.slice(sp.innerBegin, sp.innerEnd);
+    var suffix = text.slice(sp.innerEnd, sp.end);
+    var nx = Math.round((im.pos[0] || 0) + (dx != null ? dx : 16));
+    var ny = Math.round((im.pos[1] || 0) + (dy != null ? dy : -16));
+    inner = setBlockProp(inner, "$pos", joinFloats([nx, ny], 2, 2));
+    var out = text.slice(0, sp.end) + lb + outerIndent + prefix + inner + suffix + text.slice(sp.end);
+    return { changed: out !== text, text: out, imgIndex: imgIdx + 1 };
+  }
+
+  function deleteCastleImage(text, entry, imgIdx) {
+    var imgs = (entry && entry.images) || [];
+    var im = imgs[imgIdx];
+    if (!text || !im || !im.src) return { changed: false, text: text || "", imgIndex: -1 };
+    var r = deleteSpanBlock(text, im.src);
+    return { changed: r.changed, text: r.text, imgIndex: Math.min(imgIdx, imgs.length - 2) };
+  }
+
+  function reorderCastleImage(text, entry, imgIdx, delta) {
+    var imgs = (entry && entry.images) || [];
+    var targetIdx = imgIdx + (delta > 0 ? 1 : -1);
+    if (!text || !delta || imgIdx < 0 || targetIdx < 0 || imgIdx >= imgs.length || targetIdx >= imgs.length) {
+      return { changed: false, text: text || "", imgIndex: imgIdx };
+    }
+    var a = imgs[imgIdx], b = imgs[targetIdx];
+    if (!a.src || !b.src) return { changed: false, text: text, imgIndex: imgIdx };
+    var first = a.src.start < b.src.start ? a : b;
+    var second = a.src.start < b.src.start ? b : a;
+    if (first.src.end > second.src.start) return { changed: false, text: text, imgIndex: imgIdx };
+    var next = text.slice(0, first.src.start) + text.slice(second.src.start, second.src.end) +
+               text.slice(first.src.end, second.src.start) + text.slice(first.src.start, first.src.end) +
+               text.slice(second.src.end);
+    return { changed: next !== text, text: next, imgIndex: targetIdx };
+  }
+
+  function addChainSubBlock(text, chainObj, subKind) {
+    if (!text || !chainObj || !chainObj.src) return { changed: false, text: text || "" };
+    var lb = detectLineBreak(text);
+    var snippet;
+    if (subKind === "sound") {
+      snippet =
+        lb +
+        "\t$sound" + lb +
+        "\t{" + lb +
+        "\t\t$sample \"sounds/bonus_take1.wav\"" + lb +
+        "\t\t$speed 1" + lb +
+        "\t}" + lb;
+    } else {
+      var nextNum = 5;
+      var msgs = chainObj.messages || [];
+      if (msgs.length) nextNum = (msgs[msgs.length - 1].num || 0) + 1;
+      snippet =
+        lb +
+        "\t$message" + lb +
+        "\t{" + lb +
+        "\t\t$num " + nextNum + lb +
+        "\t\t$sound \"sounds/bonus_good.wav\"" + lb +
+        "\t\t$text " + quoteStr(nextNum + " combo") + lb +
+        "\t}" + lb;
+    }
+    var next = insertIntoBlockEnd(text, chainObj.src, snippet, lb);
+    return { changed: next !== text, text: next };
+  }
+
   /* ---------- Script Snippet Extractor (Inspector Code Block) ---------- */
   function extractScriptSnippet(text, span) {
     if (!text || !span || span.start == null || span.end == null) return null;
@@ -970,6 +1352,18 @@
     deleteElements: deleteElements,
     duplicateElements: duplicateElements,
     reorderElement: reorderElement,
+    addResourceEntry: addResourceEntry,
+    duplicateResourceEntry: duplicateResourceEntry,
+    deleteResourceEntry: deleteResourceEntry,
+    reorderResourceEntry: reorderResourceEntry,
+    deleteSpanBlock: deleteSpanBlock,
+    setCastleTitle: setCastleTitle,
+    setCastleLevels: setCastleLevels,
+    addCastleImage: addCastleImage,
+    duplicateCastleImage: duplicateCastleImage,
+    deleteCastleImage: deleteCastleImage,
+    reorderCastleImage: reorderCastleImage,
+    addChainSubBlock: addChainSubBlock,
     extractScriptSnippet: extractScriptSnippet,
     getItemByRef: getItemByRef
   };
