@@ -208,6 +208,7 @@
       if (mapCtrl) mapCtrl.markDirty();
       if (inspectorCtrl) inspectorCtrl.refreshThumbs(assetStore);
     });
+    var lastFsSig = typeof assetStore.getFsSignature === "function" ? assetStore.getFsSignature() : "";
     var session = R().createMenuPreviewSession(assetStore);
 
     function isDesign() { return mode === "constructor"; }
@@ -941,6 +942,7 @@
           mapCtrl.markDirty();
         }
       } else {
+        session.resetInteraction();
         renderInspector();
         syncStatusSel();
         syncUndoSaveUi();
@@ -967,13 +969,24 @@
     }
 
     /* ---------- Context Menu on Canvas (Right-Click) ---------- */
-    function openContextMenu(cssX, cssY, hit) {
+    function openContextMenu(cssX, cssY, hit, hits) {
       if (!elCtxMenu || !isDesign()) return;
       var gp = session.screenToGame(cssX, cssY);
       var gx = Math.max(0, Math.min(640, gp.x));
       var gy = Math.max(0, Math.min(480, gp.y));
 
       var html = "";
+      if (Array.isArray(hits) && hits.length > 1) {
+        html += '<div class="azmn-dd-head">' + esc(T("Слои под курсором (" + hits.length + ")", "Layers here (" + hits.length + ")")) + "</div>";
+        for (var li = 0; li < hits.length; li++) {
+          var lh = hits[li];
+          var isCurL = !!(selected && selected.type === lh.type && selected.index === lh.index);
+          html += '<button type="button" class="azmn-dd-item' + (isCurL ? " is-active" : "") + '" data-ctx-pick="' + esc(lh.type) + ":" + lh.index + '">' +
+            (isCurL ? "✓ " : "· ") + esc(lh.type.toUpperCase() + " #" + lh.index + (lh.label ? (" · " + lh.label) : "")) +
+          "</button>";
+        }
+        html += '<div class="azmn-dd-sep"></div>';
+      }
       if (hit && hit.type !== "header") {
         html += '<div class="azmn-dd-head">' + esc(hit.type.toUpperCase() + ": " + (hit.label || ("#" + hit.index))) + "</div>";
         html += '<button type="button" class="azmn-dd-item" data-ctx-act="dup">' + esc(T("Дублировать (Ctrl+D)", "Duplicate (Ctrl+D)")) + "</button>";
@@ -1093,7 +1106,45 @@
 
       if (ev.button === 2) {
         ev.preventDefault();
-        rightClickStart = { sx: lx, sy: ly, px: view.panX, py: view.panY, dragged: false };
+        var rot3d = null;
+        if (isDesign() && selection.length > 0) {
+          // Check if RMB starts inside a selected 3D-rotatable object ($models or $menu_items with $cursor3d)
+          var insideSel3d = false;
+          var rTargets = [];
+          for (var r3i = 0; r3i < selection.length; r3i++) {
+            var r3Ref = selection[r3i];
+            if (!r3Ref || r3Ref.type === "header") continue;
+            var r3It = getItemByRef(r3Ref);
+            var r3Hb = session.getHitBox(r3Ref.type, r3Ref.index);
+            if (!r3It || !r3Hb) continue;
+            var isModel3d = (typeof r3It.posX === "number" && typeof r3It.posZ === "number");
+            var isCursor3d = !!(r3It.cursor3d && r3It.cursor3d.enabled);
+            if (!isModel3d && !isCursor3d) continue;
+            if (lx >= r3Hb.x && lx <= r3Hb.x + r3Hb.w && ly >= r3Hb.y && ly <= r3Hb.y + r3Hb.h) {
+              insideSel3d = true;
+            }
+            if (isModel3d) {
+              rTargets.push({
+                kind: r3It.hasAxis ? "model-axis" : "model-rotate",
+                ref: { type: r3Ref.type, index: r3Ref.index },
+                rx: r3It.rotateX || 0, ry: r3It.rotateY || 0, rz: r3It.rotateZ || 0,
+                ax: r3It.axisX || 0, ay: r3It.axisY || 0, az: r3It.axisZ || 0
+              });
+            } else if (isCursor3d) {
+              rTargets.push({
+                kind: "cursor3d",
+                ref: { type: r3Ref.type, index: r3Ref.index },
+                ox: r3It.cursor3d.orientX || 0,
+                oy: r3It.cursor3d.orientY || 0,
+                oz: r3It.cursor3d.orientZ || 0
+              });
+            }
+          }
+          if (insideSel3d && rTargets.length > 0) {
+            rot3d = { targets: rTargets };
+          }
+        }
+        rightClickStart = { sx: lx, sy: ly, px: view.panX, py: view.panY, dragged: false, rot3d: rot3d };
         elCanvas.setPointerCapture(ev.pointerId);
         return;
       }
@@ -1118,52 +1169,91 @@
         return;
       }
 
-      // 1. Check active 8-point resize handle first
+      // 1. Check active 8-point resize handle first (single OR homogeneous multi-selection)
       var handle = session.hitTestHandle(lx, ly);
-      if (handle && selected && selected.type !== "header") {
-        var rItem = getItemByRef(selected);
-        var rHb = session.getHitBox(selected.type, selected.index);
-        if (rItem && rHb) {
+      var rLayout = session.getLayout();
+      var rInfo = rLayout ? rLayout.resizeInfo : null;
+      if (handle && rInfo && rInfo.canResize && rInfo.items.length > 0) {
+        var rItems = [];
+        for (var ri = 0; ri < rInfo.items.length; ri++) {
+          var entry = rInfo.items[ri];
+          var rRef = entry.ref;
+          var rItem = entry.item;
+          var rHb = entry.box;
+          var rKind = entry.resizeKind;
           var hAl = rItem.hAlign || "left";
           var vAl = rItem.vAlign || "top";
-          if (selected.type === "image" || selected.type === "anim" || selected.type === "list") {
+          if (rKind.kind === "box2d" && (rItem.texturePath !== undefined || rItem.texturePaths !== undefined || rRef.type === "list")) {
             hAl = "left"; vAl = "top";
-          } else if (selected.type === "slider" && hAl === "center" && vAl === "center") {
+          } else if (rRef.type === "slider" && hAl === "center" && vAl === "center") {
             hAl = "left"; vAl = "bottom";
           }
-          dragOp = {
-            kind: "resize",
-            dir: handle.dir,
-            ref: { type: selected.type, index: selected.index },
-            sx: lx, sy: ly,
-            moved: false,
+          var anchorSX = hAl === "center" ? (rHb.x + rHb.w * 0.5) : (hAl === "right" ? (rHb.x + rHb.w) : rHb.x);
+          var anchorSY = vAl === "center" ? (rHb.y + rHb.h * 0.5) : (vAl === "bottom" ? (rHb.y + rHb.h) : rHb.y);
+          rItems.push({
+            ref: { type: rRef.type, index: rRef.index },
+            resizeKind: rKind,
             startBox: { x: rHb.x, y: rHb.y, w: rHb.w, h: rHb.h },
-            hAlign: hAl, vAlign: vAl,
-            startX: selected.type === "castle" ? rItem.pos[0] : (selected.type === "model" ? rItem.posX : rItem.x),
-            startY: selected.type === "castle" ? rItem.pos[1] : (selected.type === "model" ? rItem.posY : rItem.y),
-            startZ: selected.type === "model" ? rItem.posZ : 0,
-            startW: selected.type === "castle" ? rItem.rectSize[0] : (rItem.width || 0),
-            startH: selected.type === "castle" ? rItem.rectSize[1] : (rItem.height || 0),
+            hAlign: hAl,
+            vAlign: vAl,
+            startAnchorSX: anchorSX,
+            startAnchorSY: anchorSY,
+            startX: rKind.kind === "posRectSize" ? rItem.pos[0] : (rKind.kind === "depth3d" ? rItem.posX : rItem.x),
+            startY: rKind.kind === "posRectSize" ? rItem.pos[1] : (rKind.kind === "depth3d" ? rItem.posY : rItem.y),
+            startZ: rKind.kind === "depth3d" ? rItem.posZ : 0,
+            startW: rKind.kind === "posRectSize" ? rItem.rectSize[0] : (rItem.width || 0),
+            startH: rKind.kind === "posRectSize" ? rItem.rectSize[1] : (rItem.height || 0),
             startSX: Math.max(0.05, rItem.fontScaleX || 1),
             startSY: Math.max(0.05, rItem.fontScaleY || 1),
             horzRept: Math.max(1, rItem.horzRept || 1),
             vertRept: Math.max(1, rItem.vertRept || 1)
+          });
+        }
+        if (rItems.length > 0) {
+          var ub = rInfo.unionBox;
+          dragOp = {
+            kind: "resize",
+            dir: handle.dir,
+            multi: rItems.length > 1,
+            resizeKind: rInfo.resizeKind,
+            sx: lx, sy: ly,
+            moved: false,
+            startUnion: { x: ub.x, y: ub.y, w: ub.w, h: ub.h },
+            items: rItems
           };
           elCanvas.setPointerCapture(ev.pointerId);
           return;
         }
       }
 
-      // 2. Hit test elements (Alt+Click cycles through overlapping layers)
+      // 2. Hit test elements (click-through cycling through overlapping layers + keep dragging selected lower layer)
       var hits = session.hitTestAll(lx, ly);
       var hit = null;
+      var cycleNextRef = null;
       if (hits.length) {
-        if (ev.altKey && selected) {
-          var curIdx = -1;
+        var curSelHitIdx = -1;
+        if (selected) {
           for (var hi = 0; hi < hits.length; hi++) {
-            if (hits[hi].type === selected.type && hits[hi].index === selected.index) { curIdx = hi; break; }
+            if (hits[hi].type === selected.type && hits[hi].index === selected.index) { curSelHitIdx = hi; break; }
           }
-          hit = hits[(curIdx + 1) % hits.length];
+        }
+        if (ev.altKey && selected) {
+          hit = hits[(curSelHitIdx + 1) % hits.length];
+        } else if (!ev.ctrlKey && selection.length === 1 && curSelHitIdx >= 0) {
+          // Keep dragging the currently selected layer (even if covered by another element);
+          // on plain click without drag, cycle to the next overlapping layer underneath.
+          hit = hits[curSelHitIdx];
+          if (hits.length > 1) {
+            var nxt = hits[(curSelHitIdx + 1) % hits.length];
+            cycleNextRef = { type: nxt.type, index: nxt.index };
+          }
+        } else if (!ev.ctrlKey && selection.length > 1) {
+          // If clicking inside any already-selected element in multi-selection, drag the whole selection
+          var multiHit = null;
+          for (var mhi = 0; mhi < hits.length; mhi++) {
+            if (isInSelection(hits[mhi].type, hits[mhi].index)) { multiHit = hits[mhi]; break; }
+          }
+          hit = multiHit || hits[0];
         } else {
           hit = hits[0];
         }
@@ -1189,7 +1279,7 @@
           collapseOnUp = true;
           renderOutliner(false);
           renderInspector();
-        } else {
+        } else if (!alreadySel) {
           setSelection(clickedRef, [clickedRef], true);
         }
 
@@ -1203,9 +1293,9 @@
           skipSet[selKey(sRef)] = true;
           starts.push({
             ref: { type: sRef.type, index: sRef.index },
-            x: sRef.type === "castle" ? sIt.pos[0] : (sRef.type === "model" ? sIt.posX : sIt.x),
-            y: sRef.type === "castle" ? sIt.pos[1] : (sRef.type === "model" ? sIt.posY : sIt.y),
-            z: sRef.type === "model" ? sIt.posZ : 0,
+            x: Array.isArray(sIt.pos) ? sIt.pos[0] : (typeof sIt.posX === "number" ? sIt.posX : sIt.x),
+            y: Array.isArray(sIt.pos) ? sIt.pos[1] : (typeof sIt.posY === "number" ? sIt.posY : sIt.y),
+            z: typeof sIt.posZ === "number" ? sIt.posZ : 0,
             box: session.getHitBox(sRef.type, sRef.index)
           });
         }
@@ -1222,6 +1312,7 @@
             sx: lx, sy: ly,
             moved: false,
             collapseOnUp: collapseOnUp,
+            cycleNextRef: cycleNextRef,
             clickedRef: clickedRef,
             primary: primStart,
             starts: starts,
@@ -1251,12 +1342,70 @@
       }
 
       if (rightClickStart) {
-        if (Math.abs(lx - rightClickStart.sx) + Math.abs(ly - rightClickStart.sy) > 4) {
+        if (Math.abs(lx - rightClickStart.sx) + Math.abs(ly - rightClickStart.sy) > 3) {
           rightClickStart.dragged = true;
         }
         if (rightClickStart.dragged) {
-          view.panX = rightClickStart.px + (lx - rightClickStart.sx);
-          view.panY = rightClickStart.py + (ly - rightClickStart.sy);
+          if (rightClickStart.rot3d) {
+            var rdx = lx - rightClickStart.sx;
+            var rdy = ly - rightClickStart.sy;
+            var targets = rightClickStart.rot3d.targets;
+            var hudLabel = "";
+            for (var ti = 0; ti < targets.length; ti++) {
+              var tg = targets[ti];
+              var tIt = getItemByRef(tg.ref);
+              if (!tIt) continue;
+              if (tg.kind === "model-axis") {
+                var yaw = rdx * 0.005;
+                var pit = rdy * 0.005;
+                var cy = Math.cos(yaw), sy = Math.sin(yaw);
+                var cp = Math.cos(pit), sp = Math.sin(pit);
+                var baseAx = tg.ax, baseAy = tg.ay, baseAz = tg.az;
+                if (Math.abs(baseAx) < 1e-5 && Math.abs(baseAy) < 1e-5 && Math.abs(baseAz) < 1e-5) {
+                  baseAy = 1;
+                }
+                // Rotate start axis vector around Y then X
+                var x1 = baseAx * cy + baseAz * sy;
+                var z1 = -baseAx * sy + baseAz * cy;
+                var y2 = baseAy * cp - z1 * sp;
+                var z2 = baseAy * sp + z1 * cp;
+                var len = Math.sqrt(x1 * x1 + y2 * y2 + z2 * z2);
+                if (len > 1e-5) { x1 /= len; y2 /= len; z2 /= len; }
+                tIt.axisX = x1; tIt.axisY = y2; tIt.axisZ = z2;
+                if (ti === 0) hudLabel = "Axis: " + fmt(x1, 2) + " " + fmt(y2, 2) + " " + fmt(z2, 2);
+              } else if (tg.kind === "model-rotate") {
+                if (ev.shiftKey) {
+                  tIt.rotateX = tg.rx;
+                  tIt.rotateY = tg.ry;
+                  tIt.rotateZ = tg.rz + rdx * 0.004;
+                } else {
+                  tIt.rotateX = tg.rx + rdy * 0.004;
+                  tIt.rotateY = tg.ry + rdx * 0.004;
+                  tIt.rotateZ = tg.rz;
+                }
+                tIt.hasRotate = true;
+                if (ti === 0) hudLabel = "Rotate: " + fmt(tIt.rotateX, 2) + " " + fmt(tIt.rotateY, 2) + " " + fmt(tIt.rotateZ, 2) + " rad/s";
+              } else if (tg.kind === "cursor3d" && tIt.cursor3d) {
+                if (ev.shiftKey) {
+                  tIt.cursor3d.orientX = tg.ox;
+                  tIt.cursor3d.orientY = tg.oy;
+                  tIt.cursor3d.orientZ = tg.oz + rdx * 0.005;
+                } else {
+                  tIt.cursor3d.orientX = tg.ox + rdy * 0.005;
+                  tIt.cursor3d.orientY = tg.oy + rdx * 0.005;
+                  tIt.cursor3d.orientZ = tg.oz;
+                }
+                if (ti === 0) hudLabel = "3D Cursor: " + fmt(tIt.cursor3d.orientX, 2) + " " + fmt(tIt.cursor3d.orientY, 2) + " " + fmt(tIt.cursor3d.orientZ, 2);
+              }
+            }
+            if (hudLabel) {
+              activeHud = { text: targets.length > 1 ? (hudLabel + " (" + targets.length + ")") : hudLabel, x: lx, y: ly };
+            }
+            elCanvas.style.cursor = "grabbing";
+          } else {
+            view.panX = rightClickStart.px + (lx - rightClickStart.sx);
+            view.panY = rightClickStart.py + (ly - rightClickStart.sy);
+          }
         }
         return;
       }
@@ -1336,121 +1485,200 @@
           if (Math.abs(lx - dragOp.sx) + Math.abs(ly - dragOp.sy) > 1.5) dragOp.moved = true;
           if (!dragOp.moved) return;
 
-          var itR = getItemByRef(dragOp.ref);
-          if (!itR) return;
           var dir = dragOp.dir;
           var hasL = dir === "L" || dir === "TL" || dir === "BL";
           var hasR = dir === "R" || dir === "TR" || dir === "BR";
           var hasT = dir === "T" || dir === "TL" || dir === "TR";
           var hasB = dir === "B" || dir === "BL" || dir === "BR";
+          var hasX = hasL || hasR;
+          var hasY = hasT || hasB;
 
-          if (dragOp.ref.type === "static") {
-            var mdx = lx - dragOp.sx, mdy = ly - dragOp.sy;
-            var sb = dragOp.startBox;
-            var wantW = sb.w + (hasR ? mdx : 0) - (hasL ? mdx : 0);
-            var wantH = sb.h + (hasB ? mdy : 0) - (hasT ? mdy : 0);
-            var sx0 = dragOp.startSX, sy0 = dragOp.startSY;
-            var sxN = sx0, syN = sy0;
-            var aM = session.measureStaticBox(dragOp.ref.index, dragOp.startX, dragOp.startY, sx0, sy0);
-            if (aM) {
-              if (hasL || hasR) {
-                var bxM = session.measureStaticBox(dragOp.ref.index, dragOp.startX, dragOp.startY, sx0 * 2, sy0);
-                if (bxM) {
-                  var slopeX = ((bxM.maxX - bxM.minX) - (aM.maxX - aM.minX)) / sx0;
-                  if (slopeX > 1e-4) sxN = Math.max(0.08, sx0 + (wantW - (aM.maxX - aM.minX)) / slopeX);
+          if (!dragOp.multi) {
+            var s0 = dragOp.items[0];
+            var itR = getItemByRef(s0.ref);
+            if (!itR) return;
+            var rk0 = s0.resizeKind.kind;
+
+            if (rk0 === "fontScale") {
+              var mdx = lx - dragOp.sx, mdy = ly - dragOp.sy;
+              var sb = s0.startBox;
+              var wantW = sb.w + (hasR ? mdx : 0) - (hasL ? mdx : 0);
+              var wantH = sb.h + (hasB ? mdy : 0) - (hasT ? mdy : 0);
+              var sx0 = s0.startSX, sy0 = s0.startSY;
+              var sxN = sx0, syN = sy0;
+              var aM = session.measureStaticBox(s0.ref.index, s0.startX, s0.startY, sx0, sy0);
+              if (aM) {
+                if (hasX) {
+                  var bxM = session.measureStaticBox(s0.ref.index, s0.startX, s0.startY, sx0 * 2, sy0);
+                  if (bxM) {
+                    var slopeX = ((bxM.maxX - bxM.minX) - (aM.maxX - aM.minX)) / sx0;
+                    if (slopeX > 1e-4) sxN = Math.max(0.08, sx0 + (wantW - (aM.maxX - aM.minX)) / slopeX);
+                  }
+                }
+                if (hasY) {
+                  var byM = session.measureStaticBox(s0.ref.index, s0.startX, s0.startY, sx0, sy0 * 2);
+                  if (byM) {
+                    var slopeY = ((byM.maxY - byM.minY) - (aM.maxY - aM.minY)) / sy0;
+                    if (slopeY > 1e-4) syN = Math.max(0.08, sy0 + (wantH - (aM.maxY - aM.minY)) / slopeY);
+                  }
+                }
+                var nM = session.measureStaticBox(s0.ref.index, s0.startX, s0.startY, sxN, syN);
+                if (nM) {
+                  itR.fontScaleX = sxN;
+                  itR.fontScaleY = syN;
+                  var shX = hasL ? ((sb.x + sb.w) - nM.maxX) : (sb.x - nM.minX);
+                  var shY = hasT ? ((sb.y + sb.h) - nM.maxY) : (sb.y - nM.minY);
+                  itR.x = s0.startX + shX / scale;
+                  itR.y = s0.startY - shY / scale;
                 }
               }
-              if (hasT || hasB) {
-                var byM = session.measureStaticBox(dragOp.ref.index, dragOp.startX, dragOp.startY, sx0, sy0 * 2);
-                if (byM) {
-                  var slopeY = ((byM.maxY - byM.minY) - (aM.maxY - aM.minY)) / sy0;
-                  if (slopeY > 1e-4) syN = Math.max(0.08, sy0 + (wantH - (aM.maxY - aM.minY)) / slopeY);
-                }
-              }
-              var nM = session.measureStaticBox(dragOp.ref.index, dragOp.startX, dragOp.startY, sxN, syN);
-              if (nM) {
-                itR.fontScaleX = sxN;
-                itR.fontScaleY = syN;
-                var shX = hasL ? ((sb.x + sb.w) - nM.maxX) : (sb.x - nM.minX);
-                var shY = hasT ? ((sb.y + sb.h) - nM.maxY) : (sb.y - nM.minY);
-                itR.x = dragOp.startX + shX / scale;
-                itR.y = dragOp.startY - shY / scale;
-              }
+              activeHud = { text: "Scale: " + fmt(itR.fontScaleX, 2) + " × " + fmt(itR.fontScaleY, 2), x: lx, y: ly };
+              return;
             }
-            activeHud = { text: "Scale: " + fmt(itR.fontScaleX, 2) + " × " + fmt(itR.fontScaleY, 2), x: lx, y: ly };
+
+            if (rk0 === "depth3d") {
+              var cP = session.projectModelPoint(s0.startX, s0.startY, s0.startZ);
+              var sbM = s0.startBox;
+              var mDx = lx - dragOp.sx, mDy = ly - dragOp.sy;
+              var kSum = 0, kCnt = 0;
+              var addAx = function (edge, center, dlt) {
+                var dd = edge - center;
+                if (Math.abs(dd) < 1) return;
+                kSum += Math.max(0.08, (dd + dlt) / dd);
+                kCnt++;
+              };
+              if (hasR) addAx(sbM.x + sbM.w, cP.x, mDx);
+              if (hasL) addAx(sbM.x, cP.x, mDx);
+              if (hasB) addAx(sbM.y + sbM.h, cP.y, mDy);
+              if (hasT) addAx(sbM.y, cP.y, mDy);
+              if (kCnt > 0) {
+                var nearZ = R().MENU_NEAR_Z || 0.1;
+                var startAbsZ = Math.max(nearZ, Math.abs(s0.startZ));
+                var newAbsZ = Math.max(nearZ, startAbsZ / (kSum / kCnt));
+                var ratio = newAbsZ / startAbsZ;
+                itR.posX = s0.startX * ratio;
+                itR.posY = s0.startY * ratio;
+                itR.posZ = s0.startZ < 0 ? -newAbsZ : newAbsZ;
+              }
+              activeHud = { text: "Z: " + fmt(itR.posZ, 2), x: lx, y: ly };
+              return;
+            }
+
+            var rdxG = (lx - dragOp.sx) / scale;
+            var rdyG = (ly - dragOp.sy) / scale;
+            if (view.snapToGrid && view.gridStep > 0) {
+              rdxG = Math.round(rdxG / view.gridStep) * view.gridStep;
+              rdyG = Math.round(rdyG / view.gridStep) * view.gridStep;
+            }
+            var hr = s0.horzRept || 1;
+            var vr = s0.vertRept || 1;
+            var nx = s0.startX, ny = s0.startY;
+            var nw = s0.startW, nh = s0.startH;
+            if (hasR) {
+              nw += rdxG / hr;
+              if (s0.hAlign === "center") nx += rdxG * 0.5;
+              else if (s0.hAlign === "right") nx += rdxG;
+            }
+            if (hasL) {
+              nw -= rdxG / hr;
+              if (s0.hAlign === "left") nx += rdxG;
+              else if (s0.hAlign === "center") nx += rdxG * 0.5;
+            }
+            if (hasB) {
+              nh += rdyG / vr;
+              if (s0.vAlign === "center") ny -= rdyG * 0.5;
+              else if (s0.vAlign === "bottom") ny -= rdyG;
+            }
+            if (hasT) {
+              nh -= rdyG / vr;
+              if (s0.vAlign === "top") ny -= rdyG;
+              else if (s0.vAlign === "center") ny -= rdyG * 0.5;
+            }
+            if (nw < 4) nw = 4;
+            if (nh < 4) nh = 4;
+
+            if (rk0 === "posRectSize") {
+              itR.pos[0] = nx; itR.pos[1] = ny;
+              itR.rectSize[0] = nw; itR.rectSize[1] = nh;
+            } else {
+              itR.x = nx; itR.y = ny;
+              itR.width = nw; itR.height = nh;
+            }
+            activeHud = { text: Math.round(nw) + " × " + Math.round(nh), x: lx, y: ly };
             return;
           }
 
-          if (dragOp.ref.type === "model") {
-            var cP = session.projectModelPoint(dragOp.startX, dragOp.startY, dragOp.startZ);
-            var sbM = dragOp.startBox;
-            var mDx = lx - dragOp.sx, mDy = ly - dragOp.sy;
-            var kSum = 0, kCnt = 0;
-            var addAx = function (edge, center, dlt) {
-              var dd = edge - center;
-              if (Math.abs(dd) < 1) return;
-              kSum += Math.max(0.08, (dd + dlt) / dd);
-              kCnt++;
-            };
-            if (hasR) addAx(sbM.x + sbM.w, cP.x, mDx);
-            if (hasL) addAx(sbM.x, cP.x, mDx);
-            if (hasB) addAx(sbM.y + sbM.h, cP.y, mDy);
-            if (hasT) addAx(sbM.y, cP.y, mDy);
-            if (kCnt > 0) {
-              var nearZ = R().MENU_NEAR_Z || 0.1;
-              var startAbsZ = Math.max(nearZ, Math.abs(dragOp.startZ));
-              var newAbsZ = Math.max(nearZ, startAbsZ / (kSum / kCnt));
-              var ratio = newAbsZ / startAbsZ;
-              itR.posX = dragOp.startX * ratio;
-              itR.posY = dragOp.startY * ratio;
-              itR.posZ = dragOp.startZ < 0 ? -newAbsZ : newAbsZ;
-            }
-            activeHud = { text: "Z: " + fmt(itR.posZ, 2), x: lx, y: ly };
-            return;
-          }
-
-          var rdxG = (lx - dragOp.sx) / scale;
-          var rdyG = (ly - dragOp.sy) / scale;
+          // Multi-selection proportional resize across all homogeneous selected items
+          var su = dragOp.startUnion;
+          var dpx = lx - dragOp.sx;
+          var dpy = ly - dragOp.sy;
           if (view.snapToGrid && view.gridStep > 0) {
-            rdxG = Math.round(rdxG / view.gridStep) * view.gridStep;
-            rdyG = Math.round(rdyG / view.gridStep) * view.gridStep;
+            var gsPx = view.gridStep * scale;
+            dpx = Math.round(dpx / gsPx) * gsPx;
+            dpy = Math.round(dpy / gsPx) * gsPx;
           }
-          var hr = dragOp.ref.type === "image" ? dragOp.horzRept : 1;
-          var vr = dragOp.ref.type === "image" ? dragOp.vertRept : 1;
+          var minU = 8;
+          var uL = su.x, uR = su.x + su.w, uT = su.y, uB = su.y + su.h;
+          if (hasL) uL = Math.min(uR - minU, su.x + dpx);
+          if (hasR) uR = Math.max(uL + minU, su.x + su.w + dpx);
+          if (hasT) uT = Math.min(uB - minU, su.y + dpy);
+          if (hasB) uB = Math.max(uT + minU, su.y + su.h + dpy);
+          var newUW = Math.max(minU, uR - uL);
+          var newUH = Math.max(minU, uB - uT);
+          var scX = hasX ? (newUW / Math.max(1, su.w)) : 1;
+          var scY = hasY ? (newUH / Math.max(1, su.h)) : 1;
+          var rkM = dragOp.resizeKind.kind;
+          var focalM = R().MENU_FOCAL || (240 * Math.sqrt(3));
+          var nearZM = R().MENU_NEAR_Z || 0.1;
 
-          var nx = dragOp.startX, ny = dragOp.startY;
-          var nw = dragOp.startW, nh = dragOp.startH;
-          if (hasR) {
-            nw += rdxG / hr;
-            if (dragOp.hAlign === "center") nx += rdxG * 0.5;
-            else if (dragOp.hAlign === "right") nx += rdxG;
-          }
-          if (hasL) {
-            nw -= rdxG / hr;
-            if (dragOp.hAlign === "left") nx += rdxG;
-            else if (dragOp.hAlign === "center") nx += rdxG * 0.5;
-          }
-          if (hasB) {
-            nh += rdyG / vr;
-            if (dragOp.vAlign === "center") ny -= rdyG * 0.5;
-            else if (dragOp.vAlign === "bottom") ny -= rdyG;
-          }
-          if (hasT) {
-            nh -= rdyG / vr;
-            if (dragOp.vAlign === "top") ny -= rdyG;
-            else if (dragOp.vAlign === "center") ny -= rdyG * 0.5;
-          }
-          if (nw < 4) nw = 4;
-          if (nh < 4) nh = 4;
+          for (var mi2 = 0; mi2 < dragOp.items.length; mi2++) {
+            var sm = dragOp.items[mi2];
+            var itM = getItemByRef(sm.ref);
+            if (!itM) continue;
+            var tX = uL + (sm.startBox.x - su.x) * scX;
+            var tY = uT + (sm.startBox.y - su.y) * scY;
+            var tW = Math.max(4 * scale, sm.startBox.w * scX);
+            var tH = Math.max(4 * scale, sm.startBox.h * scY);
 
-          if (dragOp.ref.type === "castle") {
-            itR.pos[0] = nx; itR.pos[1] = ny;
-            itR.rectSize[0] = nw; itR.rectSize[1] = nh;
-          } else {
-            itR.x = nx; itR.y = ny;
-            itR.width = nw; itR.height = nh;
+            if (rkM === "fontScale") {
+              var fsx = Math.max(0.08, sm.startSX * scX);
+              var fsy = Math.max(0.08, sm.startSY * scY);
+              itM.fontScaleX = fsx;
+              itM.fontScaleY = fsy;
+              var mBox = session.measureStaticBox(sm.ref.index, sm.startX, sm.startY, fsx, fsy);
+              if (mBox) {
+                itM.x = sm.startX + (tX - mBox.minX) / scale;
+                itM.y = sm.startY - (tY - mBox.minY) / scale;
+              }
+            } else if (rkM === "depth3d") {
+              var k3 = (hasX && hasY) ? (scX + scY) * 0.5 : (hasX ? scX : scY);
+              var sAbsZ = Math.max(nearZM, Math.abs(sm.startZ));
+              var nAbsZ = Math.max(nearZM, sAbsZ / Math.max(0.08, k3));
+              var tCx = tX + tW * 0.5;
+              var tCy = tY + tH * 0.5;
+              itM.posZ = sm.startZ < 0 ? -nAbsZ : nAbsZ;
+              itM.posX = ((tCx - (layout.areaX + 320 * scale)) * nAbsZ) / (focalM * scale);
+              itM.posY = -((tCy - (layout.areaY + 240 * scale)) * nAbsZ) / (focalM * scale);
+            } else {
+              var nwM = Math.max(4, sm.startW * scX);
+              var nhM = Math.max(4, sm.startH * scY);
+              var nAncX = sm.hAlign === "center" ? (tX + tW * 0.5) : (sm.hAlign === "right" ? (tX + tW) : tX);
+              var nAncY = sm.vAlign === "center" ? (tY + tH * 0.5) : (sm.vAlign === "bottom" ? (tY + tH) : tY);
+              var nxM = sm.startX + (nAncX - sm.startAnchorSX) / scale;
+              var nyM = sm.startY - (nAncY - sm.startAnchorSY) / scale;
+              if (rkM === "posRectSize") {
+                itM.pos[0] = nxM; itM.pos[1] = nyM;
+                itM.rectSize[0] = nwM; itM.rectSize[1] = nhM;
+              } else {
+                itM.x = nxM; itM.y = nyM;
+                itM.width = nwM; itM.height = nhM;
+              }
+            }
           }
-          activeHud = { text: Math.round(nw) + " × " + Math.round(nh), x: lx, y: ly };
+          activeHud = {
+            text: Math.round(newUW / scale) + " × " + Math.round(newUH / scale) + " (" + dragOp.items.length + ")",
+            x: lx, y: ly
+          };
           return;
         }
       }
@@ -1479,14 +1707,43 @@
       if (panDrag) { panDrag = null; return; }
 
       if (rightClickStart) {
-        var wasDragged = rightClickStart.dragged;
+        var rcs = rightClickStart;
         rightClickStart = null;
-        if (!wasDragged && isDesign()) {
-          var hitR = session.hitTest(lx, ly);
-          if (hitR && !isInSelection(hitR.type, hitR.index)) {
-            setSelection({ type: hitR.type, index: hitR.index }, [{ type: hitR.type, index: hitR.index }], true);
+        activeHud = null;
+        if (rcs.dragged && rcs.rot3d && isDesign() && E()) {
+          var rEd = [];
+          for (var rti = 0; rti < rcs.rot3d.targets.length; rti++) {
+            var tg = rcs.rot3d.targets[rti];
+            var tIt = getItemByRef(tg.ref);
+            if (!tIt || !tIt.src) continue;
+            if (tg.kind === "model-axis") {
+              rEd.push({ span: tIt.src, props: [["$axis", E().joinFloats([tIt.axisX, tIt.axisY, tIt.axisZ], 3, 3)]] });
+            } else if (tg.kind === "model-rotate") {
+              rEd.push({ span: tIt.src, props: [["$rotate", E().joinFloats([tIt.rotateX, tIt.rotateY, tIt.rotateZ], 3, 3)]] });
+            } else if (tg.kind === "cursor3d" && tIt.cursor3d) {
+              rEd.push({ span: tIt.src, props: [["$cursor3d/$orient", E().joinFloats([tIt.cursor3d.orientX, tIt.cursor3d.orientY, tIt.cursor3d.orientZ], 3, 3)]] });
+            }
           }
-          openContextMenu(lx, ly, hitR);
+          var rotRes = E().applyBlockEdits(currentText, rEd);
+          if (rotRes.changed) commitScriptText(rotRes.text);
+          return;
+        }
+        if (!rcs.dragged && isDesign()) {
+          var hitsR = session.hitTestAll(lx, ly);
+          var hitR = hitsR.length ? hitsR[0] : null;
+          if (hitR && !isInSelection(hitR.type, hitR.index)) {
+            // If an already-selected element is among overlapping hits, keep it active in the menu
+            var selInHits = null;
+            for (var rh = 0; rh < hitsR.length; rh++) {
+              if (isInSelection(hitsR[rh].type, hitsR[rh].index)) { selInHits = hitsR[rh]; break; }
+            }
+            if (selInHits) {
+              hitR = selInHits;
+            } else {
+              setSelection({ type: hitR.type, index: hitR.index }, [{ type: hitR.type, index: hitR.index }], true);
+            }
+          }
+          openContextMenu(lx, ly, hitR, hitsR);
         }
         return;
       }
@@ -1525,6 +1782,8 @@
         if (!op.moved) {
           if (op.collapseOnUp && op.clickedRef) {
             setSelection(op.clickedRef, [op.clickedRef], false);
+          } else if (op.cycleNextRef) {
+            setSelection(op.cycleNextRef, [op.cycleNextRef], true);
           }
           return;
         }
@@ -1553,53 +1812,55 @@
       }
 
       if (op.kind === "resize") {
-        if (!op.moved) return;
-        var itR = getItemByRef(op.ref);
-        if (!itR || !itR.src) return;
+        if (!op.moved || !op.items || !op.items.length) return;
         var rEdits = [];
-        if (op.ref.type === "static") {
-          rEdits.push({
-            span: itR.src,
-            props: [
-              ["$pos", E().joinFloats([Math.round(itR.x), Math.round(itR.y)], 2, 2)],
-              ["$font_scale", E().joinFloats([itR.fontScaleX, itR.fontScaleY], 2, 3)]
-            ]
-          });
-        } else if (op.ref.type === "model") {
-          rEdits.push({
-            span: itR.src,
-            props: [["$pos", E().joinFloats([itR.posX, itR.posY, itR.posZ], 3, 3)]]
-          });
-        } else if (op.ref.type === "castle") {
-          rEdits.push({
-            span: itR.src,
-            props: [
-              ["$pos", E().joinFloats([Math.round(itR.pos[0]), Math.round(itR.pos[1])], 2, 2)],
-              ["$rect_size", E().joinFloats([Math.round(itR.rectSize[0]), Math.round(itR.rectSize[1])], 2, 2)]
-            ]
-          });
-        } else if (op.ref.type === "image") {
-          var mv = Object.create(null);
-          mv[op.ref.index] = true;
-          rEdits.push({
-            span: itR.src,
-            props: [
-              E().posPropFor(doc, "image", op.ref.index, itR.x, itR.y),
-              ["$size", E().joinFloats([Math.round(itR.width), Math.round(itR.height)], 2, 2)]
-            ]
-          });
-          var extraR = E().keepOffsDependentsEdits(doc, mv);
-          for (var er = 0; er < extraR.length; er++) rEdits.push(extraR[er]);
-        } else {
-          var szKey = op.ref.type === "anim" ? "$size" : "$rect_size";
-          rEdits.push({
-            span: itR.src,
-            props: [
-              ["$pos", E().joinFloats([Math.round(itR.x), Math.round(itR.y)], 2, 2)],
-              [szKey, E().joinFloats([Math.round(itR.width), Math.round(itR.height)], 2, 2)]
-            ]
-          });
+        var movedImgsR = Object.create(null);
+        for (var rci = 0; rci < op.items.length; rci++) {
+          var itemOp = op.items[rci];
+          var itR = getItemByRef(itemOp.ref);
+          if (!itR || !itR.src) continue;
+          var rkk = itemOp.resizeKind.kind;
+          var szKey = itemOp.resizeKind.sizeKey || "$rect_size";
+          if (rkk === "fontScale") {
+            rEdits.push({
+              span: itR.src,
+              props: [
+                ["$pos", E().joinFloats([Math.round(itR.x), Math.round(itR.y)], 2, 2)],
+                ["$font_scale", E().joinFloats([itR.fontScaleX, itR.fontScaleY], 2, 3)]
+              ]
+            });
+          } else if (rkk === "depth3d") {
+            rEdits.push({
+              span: itR.src,
+              props: [["$pos", E().joinFloats([itR.posX, itR.posY, itR.posZ], 3, 3)]]
+            });
+          } else if (rkk === "posRectSize") {
+            rEdits.push({
+              span: itR.src,
+              props: [
+                ["$pos", E().joinFloats([Math.round(itR.pos[0]), Math.round(itR.pos[1])], 2, 2)],
+                [szKey, E().joinFloats([Math.round(itR.rectSize[0]), Math.round(itR.rectSize[1])], 2, 2)]
+              ]
+            });
+          } else {
+            var posProp;
+            if (itemOp.ref.type === "image") {
+              movedImgsR[itemOp.ref.index] = true;
+              posProp = E().posPropFor(doc, "image", itemOp.ref.index, itR.x, itR.y);
+            } else {
+              posProp = ["$pos", E().joinFloats([Math.round(itR.x), Math.round(itR.y)], 2, 2)];
+            }
+            rEdits.push({
+              span: itR.src,
+              props: [
+                posProp,
+                [szKey, E().joinFloats([Math.round(itR.width), Math.round(itR.height)], 2, 2)]
+              ]
+            });
+          }
         }
+        var extraR = E().keepOffsDependentsEdits(doc, movedImgsR);
+        for (var er = 0; er < extraR.length; er++) rEdits.push(extraR[er]);
         var resR = E().applyBlockEdits(currentText, rEdits);
         if (resR.changed) commitScriptText(resR.text);
       }
@@ -1725,6 +1986,17 @@
       if (addKind) {
         closePopups();
         addNewElement(addKind, 320, 240);
+        return;
+      }
+
+      var ctxPick = target.getAttribute("data-ctx-pick");
+      if (ctxPick) {
+        closePopups();
+        var cpParts = ctxPick.split(":");
+        if (cpParts.length === 2) {
+          var pRef = { type: cpParts[0], index: parseInt(cpParts[1], 10) };
+          setSelection(pRef, [pRef], true);
+        }
         return;
       }
 
@@ -1995,6 +2267,14 @@
     return {
       onActivate: function () {
         active = true;
+        var nextSig = typeof assetStore.getFsSignature === "function" ? assetStore.getFsSignature() : "";
+        if (nextSig && nextSig !== lastFsSig) {
+          lastFsSig = nextSig;
+          assetStore.invalidateCaches();
+          menuIdToPath = null;
+          if (inspectorCtrl) inspectorCtrl.invalidateCatalog();
+          renderInspector();
+        }
         if (mapCtrl) mapCtrl.markDirty();
         startLoop();
       },
@@ -2036,10 +2316,12 @@
     var showLeft = true;
     var showRight = true;
     var thumbsDirty = true;
+    var thumbCache = Object.create(null);
     var assetStore = R().createAssetStore(function () {
       thumbsDirty = true;
       if (inspectorCtrl) inspectorCtrl.refreshThumbs(assetStore);
     });
+    var lastFsSig = typeof assetStore.getFsSignature === "function" ? assetStore.getFsSignature() : "";
 
     var currentText = "";
     var savedText = "";
@@ -2344,62 +2626,163 @@
       }
     }
 
+    function entryThumbSig(entry) {
+      if (!entry) return "";
+      if (kind === "bonuses") {
+        var g = entry.hasGlow && entry.glow ? entry.glow.map(function (v) { return Math.round(v * 255); }).join(",") : "";
+        return "B:" + (entry.modelRel || "") + "|" + (entry.textureRel || "") + "|" + (entry.iconRel || "") + "|" + g;
+      }
+      if (kind === "monsters") {
+        var tPath = resState.hardTex ? (entry.texHard || entry.texEasy) : (entry.texEasy || entry.texHard);
+        return "M:" + (resState.hardTex ? "H" : "E") + "|" + (entry.modelRel || "") + "|" + (tPath || "") + "|" + (entry.name || "");
+      }
+      if (kind === "castles") {
+        var c = entry.color ? entry.color.map(function (v) { return Math.round(v * 255); }).join(",") : "";
+        var imgs = entry.images || [];
+        var imParts = [];
+        for (var i = 0; i < imgs.length; i++) {
+          var im = imgs[i];
+          imParts.push((im.textureRel || "") + "@" + Math.round(im.pos[0]) + "," + Math.round(im.pos[1]) + "," + Math.round(im.size[0]) + "," + Math.round(im.size[1]) + (im.horzFlip ? "H" : "") + (im.vertFlip ? "V" : ""));
+        }
+        return "C:" + c + "|" + imParts.join(";");
+      }
+      return "";
+    }
+
+    function blitCachedThumb(cv, sig) {
+      var cached = sig ? thumbCache[sig] : null;
+      if (!cached || !cv) return false;
+      var c2d = cv.getContext("2d");
+      c2d.clearRect(0, 0, cv.width, cv.height);
+      c2d.drawImage(cached, 0, 0, cv.width, cv.height);
+      cv.dataset.thumbSig = sig;
+      return true;
+    }
+
     function renderEntryList() {
       var list = getEntries();
       var q = listFilter.trim().toLowerCase();
       var isCastle = kind === "castles";
       var tw = isCastle ? 76 : 60;
       var th = isCastle ? 56 : 60;
-      var html = "";
 
+      // Build expected row descriptors first so we can update in-place without destroying unchanged canvases
+      var wantRows = [];
       if (!q && kind === "bonuses" && parsed) {
-        if (parsed.bonusFx && parsed.bonusFx.src) {
-          html += '<button type="button" class="azmn-out-row is-header' + (activeSection === "bonus_fx" ? " is-sel" : "") + '" data-rv-sec="bonus_fx">' +
-            '<span class="azmn-out-tag">FX</span><span class="azmn-out-lbl">$bonus_fx</span></button>';
-        }
-        if (parsed.bonusChain && parsed.bonusChain.src) {
-          html += '<button type="button" class="azmn-out-row is-header' + (activeSection === "bonus_chain" ? " is-sel" : "") + '" data-rv-sec="bonus_chain">' +
-            '<span class="azmn-out-tag">CMB</span><span class="azmn-out-lbl">$bonus_chain</span></button>';
-        }
+        if (parsed.bonusFx && parsed.bonusFx.src) wantRows.push({ sec: "bonus_fx", tag: "FX", lbl: "$bonus_fx" });
+        if (parsed.bonusChain && parsed.bonusChain.src) wantRows.push({ sec: "bonus_chain", tag: "CMB", lbl: "$bonus_chain" });
       } else if (!q && kind === "monsters" && parsed && parsed.dieBlast && parsed.dieBlast.src) {
-        html += '<button type="button" class="azmn-out-row is-header' + (activeSection === "die_blast" ? " is-sel" : "") + '" data-rv-sec="die_blast">' +
-          '<span class="azmn-out-tag">FX</span><span class="azmn-out-lbl">$die_blast</span></button>';
+        wantRows.push({ sec: "die_blast", tag: "FX", lbl: "$die_blast" });
       }
-
       for (var i = 0; i < list.length; i++) {
         var e = list[i];
         var lbl = kind === "bonuses" ? (e.displayName || e.name || ("#" + i)) : (e.name || ("#" + i));
         if (q && lbl.toLowerCase().indexOf(q) === -1 && (!e.name || e.name.toLowerCase().indexOf(q) === -1)) continue;
-        var isSel = activeSection === "entry" && i === activeIdx;
-        html +=
-          '<button type="button" class="azmn-out-row is-thumb-row' + (isSel ? " is-sel" : "") + '" data-rv-pick="' + i + '">' +
-            '<canvas class="azmn-thumb' + (isCastle ? " is-castle" : "") + '" width="' + tw + '" height="' + th + '" data-rv-thumb="' + i + '"></canvas>' +
-            '<span class="azmn-out-lbl">' + esc(lbl) + "</span>" +
-            (e.src ? '<span class="azmn-out-idx">L' + e.src.line + "</span>" : "") +
-          "</button>";
+        wantRows.push({ pick: i, lbl: lbl, line: e.src ? ("L" + e.src.line) : "", entry: e });
+      }
+
+      // Fast in-place reconciliation: if existing rows match structure, preserve every <canvas> element untouched!
+      var curBtns = elList.querySelectorAll(":scope > button.azmn-out-row");
+      var canPatchInPlace = wantRows.length > 0 && curBtns.length === wantRows.length;
+      if (canPatchInPlace) {
+        for (var pi = 0; pi < wantRows.length; pi++) {
+          var wr = wantRows[pi];
+          var cb = curBtns[pi];
+          if (wr.sec != null) {
+            if (cb.getAttribute("data-rv-sec") !== wr.sec) { canPatchInPlace = false; break; }
+          } else {
+            if (cb.getAttribute("data-rv-pick") !== String(wr.pick)) { canPatchInPlace = false; break; }
+          }
+        }
+      }
+
+      if (canPatchInPlace) {
+        var needAny = false;
+        for (var ui = 0; ui < wantRows.length; ui++) {
+          var row = wantRows[ui];
+          var btn = curBtns[ui];
+          if (row.sec != null) {
+            btn.classList.toggle("is-sel", activeSection === row.sec);
+          } else {
+            btn.classList.toggle("is-sel", activeSection === "entry" && row.pick === activeIdx);
+            var lblEl = btn.querySelector(".azmn-out-lbl");
+            if (lblEl && lblEl.textContent !== row.lbl) lblEl.textContent = row.lbl;
+            var idxEl = btn.querySelector(".azmn-out-idx");
+            if (idxEl && idxEl.textContent !== row.line) idxEl.textContent = row.line;
+            var cv = btn.querySelector("canvas[data-rv-thumb]");
+            if (cv) {
+              var sig = entryThumbSig(row.entry);
+              if (cv.dataset.thumbSig !== sig) {
+                if (!blitCachedThumb(cv, sig)) needAny = true;
+              }
+            }
+          }
+        }
+        if (needAny) thumbsDirty = true;
+        return;
+      }
+
+      var prevScroll = elList.scrollTop;
+      var html = "";
+      for (var ri = 0; ri < wantRows.length; ri++) {
+        var r2 = wantRows[ri];
+        if (r2.sec != null) {
+          html += '<button type="button" class="azmn-out-row is-header' + (activeSection === r2.sec ? " is-sel" : "") + '" data-rv-sec="' + r2.sec + '">' +
+            '<span class="azmn-out-tag">' + r2.tag + '</span><span class="azmn-out-lbl">' + esc(r2.lbl) + "</span></button>";
+        } else {
+          var isSel = activeSection === "entry" && r2.pick === activeIdx;
+          html +=
+            '<button type="button" class="azmn-out-row is-thumb-row' + (isSel ? " is-sel" : "") + '" data-rv-pick="' + r2.pick + '">' +
+              '<canvas class="azmn-thumb' + (isCastle ? " is-castle" : "") + '" width="' + tw + '" height="' + th + '" data-rv-thumb="' + r2.pick + '"></canvas>' +
+              '<span class="azmn-out-lbl">' + esc(r2.lbl) + "</span>" +
+              (r2.line ? '<span class="azmn-out-idx">' + r2.line + "</span>" : "") +
+            "</button>";
+        }
       }
       elList.innerHTML = html || '<div class="azmn-empty">' + esc(T("Ничего не найдено", "No entries")) + "</div>";
-      thumbsDirty = true;
+      elList.scrollTop = prevScroll;
+
+      // Immediately paint cached thumbnails synchronously to avoid any blank flicker frame
+      var needRender = false;
+      var cvs = elList.querySelectorAll("canvas[data-rv-thumb]");
+      for (var ci = 0; ci < cvs.length; ci++) {
+        var cv2 = cvs[ci];
+        var eIdx = parseInt(cv2.getAttribute("data-rv-thumb"), 10);
+        var sig2 = entryThumbSig(list[eIdx]);
+        if (!blitCachedThumb(cv2, sig2)) needRender = true;
+      }
+      if (needRender) thumbsDirty = true;
     }
 
     function updateEntryThumbnails() {
       if (!thumbsDirty || !elList) return;
       var list = getEntries();
       var canvases = elList.querySelectorAll("canvas[data-rv-thumb]");
-      var wantKey = kind + ":" + (resState.hardTex ? "H" : "E") + ":" + currentText.length;
       var budget = 6;
       var anyPending = false;
       for (var i = 0; i < canvases.length; i++) {
         var cv = canvases[i];
-        if (cv.dataset.thumbDone === wantKey) continue;
-        if (budget <= 0) { anyPending = true; break; }
         var idx = parseInt(cv.getAttribute("data-rv-thumb"), 10);
         var entry = list[idx];
-        if (!entry) { cv.dataset.thumbDone = wantKey; continue; }
+        var sig = entryThumbSig(entry);
+        if (cv.dataset.thumbSig === sig) continue;
+        if (blitCachedThumb(cv, sig)) continue;
+        if (budget <= 0) { anyPending = true; break; }
+        if (!entry) { cv.dataset.thumbSig = sig; continue; }
         budget--;
         var done = R().renderEntryThumbnail(cv, kind, entry, { hardTex: resState.hardTex }, assetStore);
-        if (done) cv.dataset.thumbDone = wantKey;
-        else anyPending = true;
+        if (done) {
+          cv.dataset.thumbSig = sig;
+          if (sig) {
+            var snap = document.createElement("canvas");
+            snap.width = cv.width;
+            snap.height = cv.height;
+            snap.getContext("2d").drawImage(cv, 0, 0);
+            thumbCache[sig] = snap;
+          }
+        } else {
+          anyPending = true;
+        }
       }
       if (!anyPending) thumbsDirty = false;
     }
@@ -2777,6 +3160,8 @@
         return;
       }
       if (act === "reload") {
+        thumbCache = Object.create(null);
+        thumbsDirty = true;
         assetStore.invalidateCaches();
         if (inspectorCtrl) inspectorCtrl.invalidateCatalog();
         if (ctx.onReload) ctx.onReload();
@@ -2904,7 +3289,19 @@
     startLoop();
 
     return {
-      onActivate: function () { active = true; startLoop(); },
+      onActivate: function () {
+        active = true;
+        var nextSig = typeof assetStore.getFsSignature === "function" ? assetStore.getFsSignature() : "";
+        if (nextSig && nextSig !== lastFsSig) {
+          lastFsSig = nextSig;
+          thumbCache = Object.create(null);
+          thumbsDirty = true;
+          assetStore.invalidateCaches();
+          if (inspectorCtrl) inspectorCtrl.invalidateCatalog();
+          renderInspector();
+        }
+        startLoop();
+      },
       onDeactivate: function () { active = false; stopLoop(); },
       onTextUpdate: function (nextTxt) {
         if (suppressHostTextUpdate) return;

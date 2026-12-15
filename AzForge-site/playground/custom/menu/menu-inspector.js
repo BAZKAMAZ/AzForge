@@ -102,41 +102,103 @@
     return out || " ";
   }
 
-  function collectAssetLists(assetStore) {
-    var textures = Object.create(null);
-    var models = Object.create(null);
-    var levels = Object.create(null);
-    var audio = Object.create(null);
-    var anims = Object.create(null);
+  function stripResmodPrefix(p) {
+    return P().normRel(p).replace(/^(?:.*\/)?resmod\//i, "");
+  }
 
-    function addPath(raw) {
-      var p = P().normRel(raw);
+  function collectAssetLists(assetStore) {
+    var maps = {
+      textures: Object.create(null),
+      models: Object.create(null),
+      levels: Object.create(null),
+      audio: Object.create(null),
+      anims: Object.create(null)
+    };
+
+    function classify(low) {
+      if (/\.(tga|png|jpg|jpeg|bmp|webp)$/.test(low)) return "textures";
+      if (/\.mmd$/.test(low)) return "models";
+      if (/^levels\/[^/]+\.txt$/.test(low)) return "levels";
+      if (/\.(ogg|wav|mp3)$/.test(low)) return "audio";
+      if (/^scripts\/(?:anim_.*|player_anim)\.txt$/.test(low)) return "anims";
+      return "";
+    }
+
+    function addEntry(cleanRaw, info) {
+      var p = P().normRel(cleanRaw);
       if (!p) return;
       var low = p.toLowerCase();
-      if (/\.(tga|png|jpg|jpeg|bmp|webp)$/.test(low)) textures[p] = true;
-      else if (/\.mmd$/.test(low)) models[p] = true;
-      else if (/^levels\/[^/]+\.txt$/.test(low)) levels[p] = true;
-      else if (/\.(ogg|wav|mp3)$/.test(low)) audio[p] = true;
-      else if (/^scripts\/anim_.*\.txt$/.test(low)) anims[p] = true;
+      var bucket = classify(low);
+      if (!bucket) return;
+      var map = maps[bucket];
+      var rec = map[low];
+      if (!rec) {
+        rec = {
+          path: p,
+          inResmod: false,
+          resmodPath: "",
+          inMemfs: false,
+          memfsPath: "",
+          memfsEdited: false
+        };
+        map[low] = rec;
+      }
+      if (info.source === "resmod") {
+        rec.inResmod = true;
+        rec.resmodPath = info.fullPath || p;
+        rec.path = p;
+      } else if (info.source === "memfs") {
+        rec.inMemfs = true;
+        rec.memfsPath = info.fullPath || p;
+        if (info.edited) rec.memfsEdited = true;
+      }
     }
 
     if (win.AzGameFs && typeof win.AzGameFs.listFiles === "function") {
       var gf = win.AzGameFs.listFiles();
       for (var i = 0; i < gf.length; i++) {
         var g = gf[i];
-        addPath(typeof g === "string" ? g : (g && (g.rel || g.path)));
+        var rel = typeof g === "string" ? g : (g && (g.rel || g.path));
+        if (!rel) continue;
+        var cleanG = P().normRel(rel);
+        var ed = !!(
+          (g && g.edited) ||
+          (typeof win.AzGameFs.isEdited === "function" && win.AzGameFs.isEdited(cleanG))
+        );
+        addEntry(cleanG, { source: "memfs", fullPath: cleanG, edited: ed });
       }
     }
+
     if (win.AzIdeFs && typeof win.AzIdeFs.listFiles === "function" &&
         win.AzIdeFs.getActiveProject && win.AzIdeFs.getActiveProject()) {
       var pf = win.AzIdeFs.listFiles();
       for (var j = 0; j < pf.length; j++) {
         var f = pf[j];
         if (!f || !f.path) continue;
-        var clean = P().normRel(f.path).replace(/^resmod\//i, "");
-        addPath(clean);
+        var fullP = P().normRel(f.path);
+        var cleanP = stripResmodPrefix(fullP);
+        addEntry(cleanP, { source: "resmod", fullPath: fullP, edited: true });
       }
     }
+
+    function toSortedList(map) {
+      var arr = Object.keys(map).map(function (k) { return map[k]; });
+      arr.sort(function (a, b) {
+        var aPri = a.inResmod ? 0 : (a.memfsEdited ? 1 : 2);
+        var bPri = b.inResmod ? 0 : (b.memfsEdited ? 1 : 2);
+        if (aPri !== bPri) return aPri - bPri;
+        return a.path.localeCompare(b.path);
+      });
+      return arr;
+    }
+
+    var rich = {
+      tex: toSortedList(maps.textures),
+      mmd: toSortedList(maps.models),
+      lvl: toSortedList(maps.levels),
+      aud: toSortedList(maps.audio),
+      anim: toSortedList(maps.anims)
+    };
 
     var menuIds = [];
     if (assetStore && typeof assetStore.listMenuScriptFiles === "function") {
@@ -146,24 +208,302 @@
     }
 
     return {
-      textures: Object.keys(textures).sort(),
-      models: Object.keys(models).sort(),
-      levels: Object.keys(levels).sort(),
-      audio: Object.keys(audio).sort(),
-      anims: Object.keys(anims).sort(),
+      textures: rich.tex.map(function (x) { return x.path; }),
+      models: rich.mmd.map(function (x) { return x.path; }),
+      levels: rich.lvl.map(function (x) { return x.path; }),
+      audio: rich.aud.map(function (x) { return x.path; }),
+      anims: rich.anim.map(function (x) { return x.path; }),
+      rich: rich,
       menuIds: menuIds
     };
   }
 
+  function formatAssetOptionLabel(item) {
+    if (!item || typeof item === "string") return "";
+    if (item.inResmod && item.inMemfs) {
+      return "[resmod · override] " + item.resmodPath + (item.memfsEdited ? " + MEMFS (edited)" : " + MEMFS");
+    }
+    if (item.inResmod) return "[resmod] " + item.resmodPath;
+    if (item.memfsEdited) return "[MEMFS · edited] " + item.path;
+    return "[MEMFS] " + item.path;
+  }
+
   function renderDatalistsHtml(dlPrefix, cat) {
-    function mk(id, list) {
+    function mkRich(id, list) {
       var h = '<datalist id="' + dlPrefix + id + '">';
-      var max = Math.min((list || []).length, 400);
-      for (var i = 0; i < max; i++) h += '<option value="' + esc(list[i]) + '">';
+      var arr = list || [];
+      for (var i = 0; i < arr.length; i++) {
+        var it = arr[i];
+        var lbl = formatAssetOptionLabel(it);
+        h += '<option value="' + esc(it.path) + '"' + (lbl ? (' label="' + esc(lbl) + '"') : "") + ">";
+      }
       return h + "</datalist>";
     }
-    return mk("tex", cat.textures) + mk("mmd", cat.models) + mk("lvl", cat.levels) +
-           mk("aud", cat.audio) + mk("anim", cat.anims) + mk("mid", cat.menuIds);
+    function mkPlain(id, list) {
+      var h = '<datalist id="' + dlPrefix + id + '">';
+      var arr = list || [];
+      for (var i = 0; i < arr.length; i++) h += '<option value="' + esc(arr[i]) + '">';
+      return h + "</datalist>";
+    }
+    var r = cat.rich || {};
+    return mkRich("tex", r.tex) + mkRich("mmd", r.mmd) + mkRich("lvl", r.lvl) +
+           mkRich("aud", r.aud) + mkRich("anim", r.anim) + mkPlain("mid", cat.menuIds);
+  }
+
+  function renderSourceBadgesHtml(meta) {
+    if (!meta || !meta.clean) return "";
+    var out = '<span class="azmn-src-badges">';
+    if (meta.inResmod) {
+      out += '<span class="azmn-src-pill is-resmod" title="' + esc(meta.resmodPath || ("resmod/" + meta.clean)) + '">resmod</span>';
+    }
+    if (meta.inMemfs) {
+      if (meta.memfsEdited) {
+        out += '<span class="azmn-src-pill is-edited" title="' + esc(T("Изменено в MEMFS: ", "Edited in MEMFS: ") + (meta.memfsPath || meta.clean)) + '">' + esc(T("MEMFS · изм.", "MEMFS · ed")) + "</span>";
+      } else {
+        out += '<span class="azmn-src-pill is-memfs" title="' + esc("MEMFS: " + (meta.memfsPath || meta.clean)) + '">MEMFS</span>';
+      }
+    }
+    if (!meta.inResmod && !meta.inMemfs) {
+      out += '<span class="azmn-src-pill is-missing" title="' + esc(T("Файл не найден ни в resmod, ни в MEMFS", "Not found in resmod or MEMFS")) + '">' + esc(T("нет файла", "missing")) + "</span>";
+    }
+    return out + "</span>";
+  }
+
+  /* ---------- Modal: Long-Text Editor (Save / Cancel) ---------- */
+  function openTextEditorModal(opts) {
+    opts = opts || {};
+    var prev = document.querySelector(".azmn-modal-backdrop");
+    if (prev && prev.parentNode) prev.parentNode.removeChild(prev);
+
+    var backdrop = document.createElement("div");
+    backdrop.className = "azmn-modal-backdrop";
+    var initial = String(opts.value == null ? "" : opts.value);
+
+    backdrop.innerHTML =
+      '<div class="azmn-modal azmn-modal-text" role="dialog" aria-modal="true">' +
+        '<div class="azmn-modal-h">' +
+          '<div class="azmn-modal-title">' +
+            '<span>' + esc(opts.title || T("Редактор текста", "Text Editor")) + "</span>" +
+            (opts.keyPath ? ('<code class="azmn-modal-key">' + esc(opts.keyPath) + "</code>") : "") +
+          "</div>" +
+          '<button type="button" class="azmn-icon-btn" data-m-act="cancel" title="Esc">×</button>' +
+        "</div>" +
+        '<div class="azmn-modal-body">' +
+          '<textarea class="azmn-modal-ta" spellcheck="false">' + esc(initial) + "</textarea>" +
+          '<div class="azmn-modal-meta">' +
+            '<span class="azmn-modal-stats"></span>' +
+            '<span class="azmn-mini-dim">' + esc(T("Ctrl+Enter — сохранить · Esc — отменить", "Ctrl+Enter to save · Esc to cancel")) + "</span>" +
+          "</div>" +
+        "</div>" +
+        '<div class="azmn-modal-f">' +
+          '<button type="button" class="azce-btn" data-m-act="cancel">' + esc(T("Отменить", "Cancel")) + "</button>" +
+          '<button type="button" class="azce-btn is-primary" data-m-act="save">' + esc(T("Сохранить", "Save")) + "</button>" +
+        "</div>" +
+      "</div>";
+
+    document.body.appendChild(backdrop);
+    var ta = backdrop.querySelector(".azmn-modal-ta");
+    var stats = backdrop.querySelector(".azmn-modal-stats");
+
+    function updateStats() {
+      if (!stats || !ta) return;
+      var v = ta.value || "";
+      var lines = v ? v.split(/\r?\n/).length : 0;
+      stats.textContent = lines + " " + T("стр.", "ln") + " · " + v.length + " " + T("симв.", "ch");
+    }
+
+    function close() {
+      document.removeEventListener("keydown", onKey, true);
+      if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+    }
+
+    function save() {
+      var nextVal = ta ? ta.value : initial;
+      close();
+      if (typeof opts.onSave === "function") opts.onSave(nextVal);
+    }
+
+    function onKey(ev) {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        close();
+      } else if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        save();
+      }
+    }
+
+    backdrop.addEventListener("click", function (ev) {
+      if (ev.target === backdrop) { close(); return; }
+      var btn = ev.target && ev.target.closest ? ev.target.closest("[data-m-act]") : null;
+      if (!btn) return;
+      var act = btn.getAttribute("data-m-act");
+      if (act === "save") save();
+      else close();
+    });
+    if (ta) {
+      ta.addEventListener("input", updateStats);
+      updateStats();
+      ta.focus();
+      ta.setSelectionRange(ta.value.length, ta.value.length);
+    }
+    document.addEventListener("keydown", onKey, true);
+  }
+
+  /* ---------- Modal: Asset Search Picker (MEMFS + resmod/) ---------- */
+  function openAssetPickerModal(opts) {
+    opts = opts || {};
+    var prev = document.querySelector(".azmn-modal-backdrop");
+    if (prev && prev.parentNode) prev.parentNode.removeChild(prev);
+
+    var cat = collectAssetLists(opts.assetStore);
+    var kind = opts.kind || "tex";
+    var allItems = (cat.rich && cat.rich[kind]) ? cat.rich[kind] : [];
+    var isTex = kind === "tex";
+    var curNorm = P().normRel(opts.currentValue || "").toLowerCase();
+
+    var counts = { all: allItems.length, resmod: 0, memfs: 0, edited: 0 };
+    for (var ci = 0; ci < allItems.length; ci++) {
+      if (allItems[ci].inResmod) counts.resmod++;
+      if (allItems[ci].inMemfs) counts.memfs++;
+      if (allItems[ci].inResmod || allItems[ci].memfsEdited) counts.edited++;
+    }
+
+    var filterTab = "all";
+    var query = "";
+
+    var backdrop = document.createElement("div");
+    backdrop.className = "azmn-modal-backdrop";
+    backdrop.innerHTML =
+      '<div class="azmn-modal azmn-modal-picker" role="dialog" aria-modal="true">' +
+        '<div class="azmn-modal-h">' +
+          '<div class="azmn-modal-title">' +
+            '<span>' + esc(opts.title || T("Выбор файла", "Select Asset")) + "</span>" +
+            '<span class="azmn-mini-dim">' + esc(T("Поиск в MEMFS и resmod/", "Search MEMFS & resmod/")) + "</span>" +
+          "</div>" +
+          '<button type="button" class="azmn-icon-btn" data-p-close="1" title="Esc">×</button>' +
+        "</div>" +
+        '<div class="azmn-picker-bar">' +
+          '<input type="search" class="azmn-inp azmn-picker-q" placeholder="' + esc(T("Поиск по имени или пути...", "Filter by name or path...")) + '" spellcheck="false">' +
+          '<div class="azmn-picker-tabs">' +
+            '<button type="button" class="azmn-seg-btn active" data-p-tab="all">' + esc(T("Все", "All")) + " (" + counts.all + ")</button>" +
+            '<button type="button" class="azmn-seg-btn" data-p-tab="resmod">resmod (' + counts.resmod + ")</button>" +
+            '<button type="button" class="azmn-seg-btn" data-p-tab="memfs">MEMFS (' + counts.memfs + ")</button>" +
+            '<button type="button" class="azmn-seg-btn" data-p-tab="edited">' + esc(T("Изм.", "Mod")) + " (" + counts.edited + ")</button>" +
+          "</div>" +
+        "</div>" +
+        '<div class="azmn-picker-list"></div>' +
+        '<div class="azmn-modal-f">' +
+          '<span class="azmn-mini-dim azmn-picker-cnt"></span>' +
+          '<button type="button" class="azce-btn" data-p-close="1">' + esc(T("Отменить", "Cancel")) + "</button>" +
+        "</div>" +
+      "</div>";
+
+    document.body.appendChild(backdrop);
+    var qInp = backdrop.querySelector(".azmn-picker-q");
+    var elList = backdrop.querySelector(".azmn-picker-list");
+    var elCnt = backdrop.querySelector(".azmn-picker-cnt");
+
+    function close() {
+      document.removeEventListener("keydown", onKey, true);
+      if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+    }
+
+    function onKey(ev) {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        close();
+      }
+    }
+
+    function renderList() {
+      var q = query.trim().toLowerCase();
+      var matched = [];
+      for (var i = 0; i < allItems.length; i++) {
+        var it = allItems[i];
+        if (filterTab === "resmod" && !it.inResmod) continue;
+        if (filterTab === "memfs" && !it.inMemfs) continue;
+        if (filterTab === "edited" && !it.inResmod && !it.memfsEdited) continue;
+        if (q) {
+          var hay = (it.path + " " + (it.resmodPath || "") + " " + (it.memfsPath || "")).toLowerCase();
+          if (hay.indexOf(q) === -1) continue;
+        }
+        matched.push(it);
+      }
+
+      if (elCnt) elCnt.textContent = T("Найдено: ", "Found: ") + matched.length;
+      if (!matched.length) {
+        elList.innerHTML = '<div class="azmn-empty">' + esc(T("Файлы не найдены", "No matching files")) + "</div>";
+        return;
+      }
+
+      var maxShow = Math.min(matched.length, 300);
+      var html = "";
+      for (var j = 0; j < maxShow; j++) {
+        var m = matched[j];
+        var isCur = curNorm && m.path.toLowerCase() === curNorm;
+        var sub = m.inResmod ? m.resmodPath : (m.memfsPath || m.path);
+        html +=
+          '<button type="button" class="azmn-picker-row' + (isCur ? " is-sel" : "") + '" data-p-pick="' + esc(m.path) + '">' +
+            (isTex ? ('<canvas class="azmn-picker-thumb" width="38" height="28" data-insp-tex="' + esc(m.path) + '"></canvas>') : "") +
+            '<div class="azmn-picker-info">' +
+              '<div class="azmn-picker-name">' + esc(m.path) + "</div>" +
+              (sub !== m.path ? ('<div class="azmn-picker-sub">' + esc(sub) + "</div>") : "") +
+            "</div>" +
+            renderSourceBadgesHtml({
+              clean: m.path,
+              inResmod: m.inResmod,
+              resmodPath: m.resmodPath,
+              inMemfs: m.inMemfs,
+              memfsPath: m.memfsPath,
+              memfsEdited: m.memfsEdited
+            }) +
+          "</button>";
+      }
+      if (matched.length > maxShow) {
+        html += '<div class="azmn-mini-dim" style="padding:6px 8px">' + esc(T("Уточни запрос — показано " + maxShow + " из " + matched.length, "Refine search — showing " + maxShow + " of " + matched.length)) + "</div>";
+      }
+      elList.innerHTML = html;
+      if (isTex && opts.assetStore) {
+        drawTextureThumbsFor(elList, opts.assetStore);
+      }
+    }
+
+    backdrop.addEventListener("click", function (ev) {
+      if (ev.target === backdrop) { close(); return; }
+      var t = ev.target;
+      if (!t || !t.closest) return;
+      if (t.closest("[data-p-close]")) { close(); return; }
+      var tabBtn = t.closest("[data-p-tab]");
+      if (tabBtn) {
+        filterTab = tabBtn.getAttribute("data-p-tab") || "all";
+        var tabs = backdrop.querySelectorAll("[data-p-tab]");
+        for (var i = 0; i < tabs.length; i++) {
+          tabs[i].classList.toggle("active", tabs[i].getAttribute("data-p-tab") === filterTab);
+        }
+        renderList();
+        return;
+      }
+      var pickBtn = t.closest("[data-p-pick]");
+      if (pickBtn) {
+        var val = pickBtn.getAttribute("data-p-pick");
+        close();
+        if (typeof opts.onPick === "function") opts.onPick(val);
+      }
+    });
+
+    if (qInp) {
+      qInp.addEventListener("input", function () {
+        query = qInp.value || "";
+        renderList();
+      });
+      qInp.focus();
+    }
+    renderList();
+    document.addEventListener("keydown", onKey, true);
   }
 
   function drawTextureThumbsFor(elContainer, assetStore) {
@@ -293,10 +633,21 @@
         var p = propOf(keyPath);
         var val = p.found ? p.value : (opts.def || "");
         var listAttr = opts.list ? (' list="' + dlPrefix + opts.list + '"') : "";
+        var popBtn = (opts.textModal && editable && span)
+          ? '<button type="button" class="azmn-icon-btn" data-insp-txtedit="' + esc(keyPath) + '" data-insp-txtlbl="' + esc(label) + '" title="' + esc(T("Открыть окно редактора текста", "Open text editor window")) + '">✎</button>'
+          : "";
         var inner;
         if (opts.multiline) {
           var rows = Math.max(2, Math.min(8, val.split("\n").length + 1));
-          inner = '<textarea class="azmn-inp azmn-ta" rows="' + rows + '" data-insp-str="' + esc(keyPath) + '"' + disAttr + '>' + esc(val) + "</textarea>";
+          inner = '<div class="azmn-str-row is-ta">' +
+            '<textarea class="azmn-inp azmn-ta" rows="' + rows + '" data-insp-str="' + esc(keyPath) + '"' + disAttr + '>' + esc(val) + "</textarea>" +
+            popBtn +
+          "</div>";
+        } else if (popBtn) {
+          inner = '<div class="azmn-asset-row">' +
+            '<input type="text" class="azmn-inp" value="' + esc(val) + '" data-insp-str="' + esc(keyPath) + '"' + listAttr + disAttr + ' spellcheck="false">' +
+            popBtn +
+          "</div>";
         } else {
           inner = '<input type="text" class="azmn-inp" value="' + esc(val) + '" data-insp-str="' + esc(keyPath) + '"' + listAttr + disAttr + ' spellcheck="false">';
         }
@@ -413,13 +764,20 @@
         var p = propOf(keyPath);
         var val = p.found ? p.value : "";
         var clean = P().normRel(val);
+        var meta = (clean && assetStore && typeof assetStore.resolveAssetMeta === "function")
+          ? assetStore.resolveAssetMeta(clean)
+          : null;
         var h = '<div class="azmn-asset-row">' +
           '<input type="text" class="azmn-inp" value="' + esc(val) + '" data-insp-str="' + esc(keyPath) + '" list="' + dlPrefix + 'tex"' + disAttr + ' spellcheck="false">' +
+          (editable && span ? '<button type="button" class="azmn-icon-btn" data-insp-pick="' + esc(keyPath) + '" data-pick-kind="tex" data-pick-lbl="' + esc(label) + '" title="' + esc(T("Поиск в MEMFS и resmod/", "Browse MEMFS & resmod/")) + '">⌕</button>' : "") +
           (clean ? '<button type="button" class="azmn-icon-btn" data-open-asset="' + esc(clean) + '" title="' + esc(T("Открыть текстуру", "Open texture")) + '">↗</button>' : "") +
         "</div>";
         if (clean) {
           h += '<div class="azmn-tex-prev"><canvas class="azmn-tex-thumb" width="64" height="44" data-insp-tex="' + esc(clean) + '"></canvas>' +
-            '<span class="azmn-mini-dim">' + esc(P().baseName(clean)) + "</span></div>";
+            '<div class="azmn-tex-meta">' +
+              '<span class="azmn-mini-dim" title="' + esc(clean) + '">' + esc(P().baseName(clean)) + "</span>" +
+              renderSourceBadgesHtml(meta) +
+            "</div></div>";
         }
         return rowWrap(label, keyPath, h);
       }
@@ -428,10 +786,17 @@
         var p = propOf(keyPath);
         var val = p.found ? p.value : "";
         var clean = P().normRel(val);
+        var meta = (clean && assetStore && typeof assetStore.resolveAssetMeta === "function")
+          ? assetStore.resolveAssetMeta(clean)
+          : null;
         var h = '<div class="azmn-asset-row">' +
           '<input type="text" class="azmn-inp" value="' + esc(val) + '" data-insp-str="' + esc(keyPath) + '" list="' + dlPrefix + listId + '"' + disAttr + ' spellcheck="false">' +
+          (editable && span && listId ? '<button type="button" class="azmn-icon-btn" data-insp-pick="' + esc(keyPath) + '" data-pick-kind="' + esc(listId) + '" data-pick-lbl="' + esc(label) + '" title="' + esc(T("Поиск в MEMFS и resmod/", "Browse MEMFS & resmod/")) + '">⌕</button>' : "") +
           (clean ? '<button type="button" class="azmn-icon-btn" data-open-asset="' + esc(clean) + '" title="' + esc(T("Открыть файл", "Open file")) + '">↗</button>' : "") +
         "</div>";
+        if (clean && meta) {
+          h += '<div class="azmn-sub-row">' + renderSourceBadgesHtml(meta) + "</div>";
+        }
         return rowWrap(label, keyPath, h);
       }
 
@@ -561,7 +926,7 @@
         html += groupStart("behavior", T("Заголовок ($header)", "Header ($header)"));
         html += strField("$menu_id", "$menu_id", { def: doc.header.menuId });
         html += assetLinkField(T("Музыка", "Music"), "$music", "aud");
-        html += strField(T("Подсказка по умолч.", "Empty help"), "$help_empty");
+        html += strField(T("Подсказка по умолч.", "Empty help"), "$help_empty", { textModal: true });
         html += numVecField(T("Поз. подсказки", "Help pos"), "$help_pos", 2, 1, [320, 20], doc.header.hasHelpPos ? [doc.header.helpPosX, doc.header.helpPosY] : null, 1);
         html += strField("$delimiter", "$delimiter");
         html += stringListField(T("Открытые замки", "Enabled castles"), "$enabled_castles", "$item");
@@ -597,12 +962,12 @@
 
         html += groupStart("behavior", T("Поведение", "Behavior"));
         html += strField("ID", "$id");
-        if (!b.isImageButton) html += strField(T("Текст", "Text"), "$text");
-        if (b.isHotkeyButton || propOf("$caption").found) html += strField(T("Подпись", "Caption"), "$caption/$text");
-        html += strField(T("Подсказка", "Help"), "$help");
-        html += strField(T("Предупрежд.", "Warning"), "$warning");
-        if (b.isHotkeyButton || propOf("$lock").found) html += strField("$lock", "$lock");
-        if (b.isHotkeyButton) html += strField("$help_key", "$help_key");
+        if (!b.isImageButton) html += strField(T("Текст", "Text"), "$text", { textModal: true });
+        if (b.isHotkeyButton || propOf("$caption").found) html += strField(T("Подпись", "Caption"), "$caption/$text", { textModal: true });
+        html += strField(T("Подсказка", "Help"), "$help", { textModal: true });
+        html += strField(T("Предупрежд.", "Warning"), "$warning", { textModal: true });
+        if (b.isHotkeyButton || propOf("$lock").found) html += strField("$lock", "$lock", { textModal: true });
+        if (b.isHotkeyButton) html += strField("$help_key", "$help_key", { textModal: true });
         if (isMenuItem || propOf("$sub_menu").found) html += menuLinkField("$sub_menu", "$sub_menu");
         if (b.isTextButton || propOf("$box_menu").found) html += menuLinkField("$box_menu", "$box_menu");
         if (propOf("$reg_menu").found) html += menuLinkField("$reg_menu", "$reg_menu");
@@ -667,7 +1032,7 @@
         html += groupEnd();
 
         html += groupStart("behavior", T("Текст", "Text"));
-        html += strField(T("Содержимое", "Content"), "$text", { multiline: true });
+        html += strField(T("Содержимое", "Content"), "$text", { multiline: true, textModal: true });
         html += boolField("$unreg_only", "$unreg_only", false);
         html += groupEnd();
 
@@ -687,10 +1052,10 @@
 
         html += groupStart("behavior", T("Поведение", "Behavior"));
         html += strField("ID", "$id");
-        html += strField(T("Подпись", "Caption"), "$caption/$text");
-        html += strField(T("Подсказка", "Help"), "$help");
-        html += strField(T("Предупрежд.", "Warning"), "$warning");
-        if (propOf("$lock").found) html += strField("$lock", "$lock");
+        html += strField(T("Подпись", "Caption"), "$caption/$text", { textModal: true });
+        html += strField(T("Подсказка", "Help"), "$help", { textModal: true });
+        html += strField(T("Предупрежд.", "Warning"), "$warning", { textModal: true });
+        if (propOf("$lock").found) html += strField("$lock", "$lock", { textModal: true });
         html += boolField("$unreg_enabled", "$unreg_enabled", true);
         if (item.id !== "ID_MODE_LIST") {
           html += stringListField(T("Пункты ($items)", "Items ($items)"), "$items", "$text");
@@ -709,26 +1074,28 @@
 
         html += groupStart("behavior", T("Поведение", "Behavior"));
         html += strField("ID", "$id");
-        html += strField(T("Подпись", "Caption"), "$caption/$text");
-        html += strField(T("Подсказка", "Help"), "$help");
-        html += strField(T("Предупрежд.", "Warning"), "$warning");
+        html += strField(T("Подпись", "Caption"), "$caption/$text", { textModal: true });
+        html += strField(T("Подсказка", "Help"), "$help", { textModal: true });
+        html += strField(T("Предупрежд.", "Warning"), "$warning", { textModal: true });
         html += boolField("$unreg_enabled", "$unreg_enabled", true);
         html += numVecField(T("Диапазон", "Range"), "$range", 2, 0.05, [0, 1], [item.rangeMin, item.rangeMax], 3);
         html += groupEnd();
       } else if (sel.type === "model") {
         html += groupStart("geometry", T("3D Трансформация", "3D Transform"));
         html += numVecField(T("Позиция", "Position"), "$pos", 3, 0.1, [0, 0, -10], [item.posX, item.posY, item.posZ], 3);
-        html += numVecField(T("Ориентация", "Orient"), "$orient", 3, 0.05, [0, 0, 0], [item.orientX, item.orientY, item.orientZ], 3);
         html += numVecField(T("Вращение", "Rotate"), "$rotate", 3, 0.05, [0, 0, 0], [item.rotateX, item.rotateY, item.rotateZ], 3);
         html += groupEnd();
 
         html += groupStart("behavior", T("Анимация", "Animation"));
         html += numVecField("$anim_range", "$anim_range", 2, 1, [0, 0], item.hasAnimRange ? [item.animRangeStart, item.animRangeEnd] : null, 0);
-        html += numVecField("$anim_fps", "$anim_fps", 1, 0.5, [10], [item.animFps], 2);
-        html += intField("$frame", "$frame", item.frame || 0, 0);
+        html += numVecField("$anim_fps", "$anim_fps", 1, 0.5, [0], [item.animFps], 2);
+        if (item.hasAnimRange && Math.abs(item.animFps || 0) <= 1e-6) {
+          html += '<div class="azmn-warn-note">' + esc(T("В игре анимация не запустится при $anim_fps = 0", "In game, animation stays frozen when $anim_fps = 0")) + "</div>";
+        }
+        html += numVecField("$frame", "$frame", 1, 1, [0], [item.frame || 0], 2);
         html += numVecField(T("Ось качания", "Swing axis"), "$axis", 3, 0.05, [0, 1, 0], item.hasAxis ? [item.axisX, item.axisY, item.axisZ] : null, 3);
         html += numVecField("$aspeed", "$aspeed", 1, 0.05, [1], [item.aspeed], 3);
-        html += numVecField("$aamp", "$aamp", 1, 0.05, [0.5], [item.aamp], 3);
+        html += numVecField("$aamp", "$aamp", 1, 0.05, [1], [item.aamp], 3);
         html += groupEnd();
 
         html += groupStart("style", T("Ресурсы", "Assets"));
@@ -757,12 +1124,12 @@
         html += assetLinkField("$demo_level", "$demo_level", "lvl");
         html += menuLinkField("$unable_menu", "$unable_menu");
         html += menuLinkField("$reg_menu", "$reg_menu");
-        html += strField("$help", "$help");
-        html += strField("$help_demo", "$help_demo");
-        html += strField("$start_play", "$start_play");
-        html += strField("$start_demo", "$start_demo");
-        html += strField("$warning", "$warning");
-        html += strField("$lock", "$lock");
+        html += strField("$help", "$help", { textModal: true });
+        html += strField("$help_demo", "$help_demo", { textModal: true });
+        html += strField("$start_play", "$start_play", { textModal: true });
+        html += strField("$start_demo", "$start_demo", { textModal: true });
+        html += strField("$warning", "$warning", { textModal: true });
+        html += strField("$lock", "$lock", { textModal: true });
         html += boolField("$unreg_enabled", "$unreg_enabled", false);
         html += groupEnd();
 
@@ -785,7 +1152,7 @@
         html += intField("$part_count", "$part_count", cb.partCount, 0);
         html += numVecField("$part_radius", "$part_radius", 2, 1, [40, 15], cb.partRadius, 1);
         html += numVecField("$part_disp", "$part_disp", 1, 0.5, [0], [cb.partDisp], 2);
-        html += strField(T("Тропа текст", "Road text"), "$text_castle/$text", { multiline: true });
+        html += strField(T("Тропа текст", "Road text"), "$text_castle/$text", { multiline: true, textModal: true });
         html += fontField(T("Шрифт тропы", "Road font"), "$text_castle/$font_id");
         html += numVecField(T("Поз. тропы", "Road pos"), "$text_castle/$pos", 2, 1, [0, 0], cb.textCastle.pos, 1);
         html += numVecField(T("Масштаб тропы", "Road scale"), "$text_castle/$font_scale", 2, 0.02, [1, 1], cb.textCastle.fontScale, 3);
@@ -958,6 +1325,44 @@
         return;
       }
 
+      var txtBtn = t.closest("[data-insp-txtedit]");
+      if (txtBtn) {
+        var tk = txtBtn.getAttribute("data-insp-txtedit");
+        var tLbl = txtBtn.getAttribute("data-insp-txtlbl") || tk;
+        var spT = activeSpan();
+        var blkT = (currentCtx && currentCtx.doc && spT) ? getBlockSlice(currentCtx.doc, spT) : "";
+        var curP = E().findBlockProp(blkT, tk);
+        openTextEditorModal({
+          title: tLbl,
+          keyPath: tk,
+          value: curP.found ? curP.value : "",
+          onSave: function (nextVal) {
+            commit([[tk, E().quoteStr(nextVal)]]);
+          }
+        });
+        return;
+      }
+
+      var pickBtn = t.closest("[data-insp-pick]");
+      if (pickBtn) {
+        var pk = pickBtn.getAttribute("data-insp-pick");
+        var pKind = pickBtn.getAttribute("data-pick-kind") || "tex";
+        var pLbl = pickBtn.getAttribute("data-pick-lbl") || pk;
+        var spP = activeSpan();
+        var blkP = (currentCtx && currentCtx.doc && spP) ? getBlockSlice(currentCtx.doc, spP) : "";
+        var curA = E().findBlockProp(blkP, pk);
+        openAssetPickerModal({
+          kind: pKind,
+          title: pLbl,
+          currentValue: curA.found ? curA.value : "",
+          assetStore: currentCtx ? currentCtx.assetStore : null,
+          onPick: function (relPath) {
+            commit([[pk, E().quoteStr(relPath)]]);
+          }
+        });
+        return;
+      }
+
       var lineRow = t.closest(".azmn-sc-line[data-jump-line]");
       if (lineRow && typeof callbacks.onJumpLine === "function") {
         callbacks.onJumpLine(parseInt(lineRow.getAttribute("data-jump-line"), 10));
@@ -1020,7 +1425,18 @@
           var nv = vecInputs[i] ? parseFloat(vecInputs[i].value) : 0;
           vals.push(isFinite(nv) ? nv : 0);
         }
-        commit([[vk, E().joinFloats(vals, vc, vd)]]);
+        var vecEdits = [[vk, E().joinFloats(vals, vc, vd)]];
+        // When configuring $anim_range on a 3D model, ensure $anim_fps is also written so game.exe plays it
+        if (vk === "$anim_range" && Math.abs(vals[1] - vals[0]) > 1e-6) {
+          var spA = activeSpan();
+          var blkA = (currentCtx && currentCtx.doc && spA) ? getBlockSlice(currentCtx.doc, spA) : "";
+          var fpsP = E().findBlockProp(blkA, "$anim_fps");
+          var fpsVal = fpsP.found ? parseFloat(fpsP.value) : 0;
+          if (!fpsP.found || !isFinite(fpsVal) || Math.abs(fpsVal) <= 1e-6) {
+            vecEdits.push(["$anim_fps", "10"]);
+          }
+        }
+        commit(vecEdits);
         return;
       }
 
@@ -1203,13 +1619,20 @@
           var p = propOf(keyPath);
           var val = p.found ? p.value : "";
           var clean = P().normRel(val);
+          var meta = (clean && assetStore && typeof assetStore.resolveAssetMeta === "function")
+            ? assetStore.resolveAssetMeta(clean)
+            : null;
           var h = '<div class="azmn-asset-row">' +
             '<input type="text" class="azmn-inp" value="' + esc(val) + '" data-rinsp-str="' + esc(keyPath) + '"' + spAttr + ' list="' + dlPrefix + 'tex"' + disAttr + ' spellcheck="false">' +
+            (editable && span ? '<button type="button" class="azmn-icon-btn" data-rinsp-pick="' + esc(keyPath) + '" data-pick-kind="tex" data-pick-lbl="' + esc(label) + '"' + spAttr + ' title="' + esc(T("Поиск в MEMFS и resmod/", "Browse MEMFS & resmod/")) + '">⌕</button>' : "") +
             (clean ? '<button type="button" class="azmn-icon-btn" data-open-asset="' + esc(clean) + '" title="' + esc(T("Открыть в редакторе текстур", "Open in Texture Viewer")) + '">↗</button>' : "") +
           "</div>";
           if (clean) {
             h += '<div class="azmn-tex-prev"><canvas class="azmn-tex-thumb" width="64" height="44" data-insp-tex="' + esc(clean) + '"></canvas>' +
-              '<span class="azmn-mini-dim">' + esc(P().baseName(clean)) + "</span></div>";
+              '<div class="azmn-tex-meta">' +
+                '<span class="azmn-mini-dim" title="' + esc(clean) + '">' + esc(P().baseName(clean)) + "</span>" +
+                renderSourceBadgesHtml(meta) +
+              "</div></div>";
           }
           return rowWrap(label, keyPath, h);
         }
@@ -1218,10 +1641,17 @@
           var p = propOf(keyPath);
           var val = p.found ? p.value : "";
           var clean = P().normRel(val);
+          var meta = (clean && assetStore && typeof assetStore.resolveAssetMeta === "function")
+            ? assetStore.resolveAssetMeta(clean)
+            : null;
           var h = '<div class="azmn-asset-row">' +
             '<input type="text" class="azmn-inp" value="' + esc(val) + '" data-rinsp-str="' + esc(keyPath) + '"' + spAttr + ' list="' + dlPrefix + listId + '"' + disAttr + ' spellcheck="false">' +
+            (editable && span && listId ? '<button type="button" class="azmn-icon-btn" data-rinsp-pick="' + esc(keyPath) + '" data-pick-kind="' + esc(listId) + '" data-pick-lbl="' + esc(label) + '"' + spAttr + ' title="' + esc(T("Поиск в MEMFS и resmod/", "Browse MEMFS & resmod/")) + '">⌕</button>' : "") +
             (clean ? '<button type="button" class="azmn-icon-btn" data-open-asset="' + esc(clean) + '" title="' + esc(T(tipRu || "Открыть файл", tipEn || "Open file")) + '">↗</button>' : "") +
           "</div>";
+          if (clean && meta) {
+            h += '<div class="azmn-sub-row">' + renderSourceBadgesHtml(meta) + "</div>";
+          }
           return rowWrap(label, keyPath, h);
         }
 
@@ -1591,6 +2021,28 @@
       if (clvlDel) {
         var w2 = clvlDel.closest("[data-castle-levels]");
         if (w2) collectCastleLevels(w2, parseInt(clvlDel.getAttribute("data-clvl-del"), 10), false);
+        return;
+      }
+
+      var rPickBtn = t.closest("[data-rinsp-pick]");
+      if (rPickBtn) {
+        var rSp = resolveSpan(rPickBtn);
+        var rPk = rPickBtn.getAttribute("data-rinsp-pick");
+        var rKind = rPickBtn.getAttribute("data-pick-kind") || "tex";
+        var rLbl = rPickBtn.getAttribute("data-pick-lbl") || rPk;
+        var rBlk = (rSp && currentState && currentState.parsed && currentState.parsed.rawText)
+          ? currentState.parsed.rawText.slice(rSp.innerBegin, rSp.innerEnd)
+          : "";
+        var curR = E().findBlockProp(rBlk, rPk);
+        openAssetPickerModal({
+          kind: rKind,
+          title: rLbl,
+          currentValue: curR.found ? curR.value : "",
+          assetStore: currentState ? currentState.assetStore : null,
+          onPick: function (relPath) {
+            commitSpan(rSp, [[rPk, E().quoteStr(relPath)]]);
+          }
+        });
         return;
       }
 

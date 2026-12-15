@@ -970,6 +970,7 @@
           var mOri = readFloats(mc, "orient", 3);
           var mAxis = readFloats(mc, "axis", 3);
           var mAr = readFloats(mc, "anim_range", 2);
+          var mFpsKey = findScriptKey(mc, "anim_fps", 0);
           var mFr = readFloats(mc, "frame", 1);
           doc.models.push({
             index: doc.models.length,
@@ -991,13 +992,14 @@
             axisY: mAxis ? mAxis[1] : 0,
             axisZ: mAxis ? mAxis[2] : 0,
             aspeed: readFloatDef(mc, "aspeed", 1),
-            aamp: readFloatDef(mc, "aamp", 0.5),
+            aamp: readFloatDef(mc, "aamp", 1),
             hasAnimRange: !!mAr,
-            animRangeStart: mAr ? Math.round(mAr[0]) : 0,
-            animRangeEnd: mAr ? Math.round(mAr[1]) : 0,
-            animFps: readFloatDef(mc, "anim_fps", 10),
+            animRangeStart: mAr ? mAr[0] : 0,
+            animRangeEnd: mAr ? mAr[1] : 0,
+            hasAnimFps: mFpsKey !== -1,
+            animFps: readFloatDef(mc, "anim_fps", 0),
             hasFrame: !!mFr,
-            frame: mFr ? Math.round(mFr[0]) : 0,
+            frame: mFr ? mFr[0] : 0,
             src: makeSpan(lineStarts, bodyBase, mb.keyPos, mb.closePos, mb.openPos)
           });
         }

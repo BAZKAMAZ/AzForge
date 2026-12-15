@@ -111,6 +111,17 @@
     return matRowMul(matRowMul(rz, rx), ry);
   }
 
+  // Scene_DrawModels order: Rz multiplied first, then Ry, then Rx (v' = v * Rx * Ry * Rz)
+  function matRotationModelXYZ(ax, ay, az) {
+    var cx = Math.cos(ax), sx = Math.sin(ax);
+    var cy = Math.cos(ay), sy = Math.sin(ay);
+    var cz = Math.cos(az), sz = Math.sin(az);
+    var rx = new Float32Array([1, 0, 0, 0,  0, cx, sx, 0,  0, -sx, cx, 0,  0, 0, 0, 1]);
+    var ry = new Float32Array([cy, 0, -sy, 0,  0, 1, 0, 0,  sy, 0, cy, 0,  0, 0, 0, 1]);
+    var rz = new Float32Array([cz, sz, 0, 0,  -sz, cz, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1]);
+    return matRowMul(matRowMul(rx, ry), rz);
+  }
+
   function matRotationAxis(ax, ay, az, angle) {
     var len = Math.sqrt(ax * ax + ay * ay + az * az);
     if (len < 1e-6) return matRowIdentity();
@@ -166,6 +177,14 @@
     var resIndex = null;
     var menuFilesCache = null;
 
+    function stripResmodPath(p) {
+      return normRel(p).replace(/^(?:.*\/)?resmod\//i, "");
+    }
+
+    function isMemfsEdited(rel) {
+      return !!(win.AzGameFs && typeof win.AzGameFs.isEdited === "function" && win.AzGameFs.isEdited(rel));
+    }
+
     function readRaw(relPath, wantText) {
       var clean = normRel(relPath);
       if (!clean) return null;
@@ -173,60 +192,53 @@
       var bn = baseName(clean).toLowerCase();
       var wantStem = stemOf(clean).toLowerCase();
 
-      // 1. Active project files (resmod/ priority)
+      // 1. Exact path match in active project (resmod/ priority)
+      var resmodBnHit = null;
       if (win.AzIdeFs && typeof win.AzIdeFs.listFiles === "function" &&
           win.AzIdeFs.getActiveProject && win.AzIdeFs.getActiveProject()) {
         var pFiles = win.AzIdeFs.listFiles();
-        var bnHit = null;
         for (var i = 0; i < pFiles.length; i++) {
           var f = pFiles[i];
           if (!f) continue;
           var fp = normRel(f.path);
           var fpLow = fp.toLowerCase();
-          if (fpLow === low || fpLow.endsWith("/" + low)) {
+          var strippedLow = stripResmodPath(fp).toLowerCase();
+          if (fpLow === low || strippedLow === low || fpLow.endsWith("/" + low)) {
             var rec = win.AzIdeFs.getFile(f.path);
             if (rec) {
-              if (wantText && typeof rec.content === "string") return { text: rec.content, path: fp, source: "resmod" };
+              if (wantText && typeof rec.content === "string") return { text: rec.content, path: fp, source: "resmod", edited: true };
               if (!wantText && rec.content) {
                 var u8 = (rec.content instanceof Uint8Array) ? rec.content : new Uint8Array(rec.content);
-                return { bytes: u8, path: fp, source: "resmod" };
+                return { bytes: u8, path: fp, source: "resmod", edited: true };
               }
             }
-          } else if (!bnHit && baseName(fpLow) === bn) {
-            bnHit = f;
-          }
-        }
-        if (bnHit) {
-          var rec2 = win.AzIdeFs.getFile(bnHit.path);
-          if (rec2) {
-            if (wantText && typeof rec2.content === "string") return { text: rec2.content, path: normRel(bnHit.path), source: "resmod" };
-            if (!wantText && rec2.content) {
-              var u8b = (rec2.content instanceof Uint8Array) ? rec2.content : new Uint8Array(rec2.content);
-              return { bytes: u8b, path: normRel(bnHit.path), source: "resmod" };
-            }
+          } else if (!resmodBnHit && baseName(fpLow) === bn) {
+            resmodBnHit = f;
           }
         }
       }
 
-      // 2. Live Game MEMFS
+      // 2. Exact path match in Live Game MEMFS (before falling back to basename in resmod)
+      var gBn = null;
+      var gStem = null;
       if (win.AzGameFs) {
         var tryPaths = [clean, low];
         for (var ti = 0; ti < tryPaths.length; ti++) {
           if (typeof win.AzGameFs.exists === "function" && win.AzGameFs.exists(tryPaths[ti])) {
             var gRec = win.AzGameFs.readFile(tryPaths[ti]);
             if (gRec) {
+              var rp = gRec.rel || tryPaths[ti];
+              var ed = isMemfsEdited(rp);
               if (wantText) {
                 var txt = typeof gRec.text === "string" ? gRec.text : decodeBytesCp1251(gRec.bytes);
-                return { text: txt, path: gRec.rel || tryPaths[ti], source: "memfs" };
+                return { text: txt, path: rp, source: "memfs", edited: ed };
               }
-              if (gRec.bytes) return { bytes: gRec.bytes, path: gRec.rel || tryPaths[ti], source: "memfs" };
+              if (gRec.bytes) return { bytes: gRec.bytes, path: rp, source: "memfs", edited: ed };
             }
           }
         }
         if (typeof win.AzGameFs.listFiles === "function") {
           var gFiles = win.AzGameFs.listFiles();
-          var gBn = null;
-          var gStem = null;
           var wantExt = extOf(clean);
           for (var j = 0; j < gFiles.length; j++) {
             var rawEntry = gFiles[j];
@@ -237,8 +249,10 @@
             if (gfLow === low || gfLow.endsWith("/" + low)) {
               var gr = win.AzGameFs.readFile(gf);
               if (gr) {
-                if (wantText) return { text: typeof gr.text === "string" ? gr.text : decodeBytesCp1251(gr.bytes), path: gr.rel || gf, source: "memfs" };
-                if (gr.bytes) return { bytes: gr.bytes, path: gr.rel || gf, source: "memfs" };
+                var rp2 = gr.rel || gf;
+                var ed2 = isMemfsEdited(rp2);
+                if (wantText) return { text: typeof gr.text === "string" ? gr.text : decodeBytesCp1251(gr.bytes), path: rp2, source: "memfs", edited: ed2 };
+                if (gr.bytes) return { bytes: gr.bytes, path: rp2, source: "memfs", edited: ed2 };
               }
             } else if (!gBn && baseName(gfLow) === bn) {
               gBn = gf;
@@ -246,17 +260,138 @@
               gStem = gf;
             }
           }
-          var pick = gBn || gStem;
-          if (pick) {
-            var gr2 = win.AzGameFs.readFile(pick);
-            if (gr2) {
-              if (wantText) return { text: typeof gr2.text === "string" ? gr2.text : decodeBytesCp1251(gr2.bytes), path: gr2.rel || pick, source: "memfs" };
-              if (gr2.bytes) return { bytes: gr2.bytes, path: gr2.rel || pick, source: "memfs" };
+        }
+      }
+
+      // 3. Basename fallback: resmod/ first, then MEMFS basename / stem
+      if (resmodBnHit && win.AzIdeFs && typeof win.AzIdeFs.getFile === "function") {
+        var rec2 = win.AzIdeFs.getFile(resmodBnHit.path);
+        if (rec2) {
+          if (wantText && typeof rec2.content === "string") return { text: rec2.content, path: normRel(resmodBnHit.path), source: "resmod", edited: true };
+          if (!wantText && rec2.content) {
+            var u8b = (rec2.content instanceof Uint8Array) ? rec2.content : new Uint8Array(rec2.content);
+            return { bytes: u8b, path: normRel(resmodBnHit.path), source: "resmod", edited: true };
+          }
+        }
+      }
+      var pick = gBn || gStem;
+      if (pick && win.AzGameFs && typeof win.AzGameFs.readFile === "function") {
+        var gr2 = win.AzGameFs.readFile(pick);
+        if (gr2) {
+          var rp3 = gr2.rel || pick;
+          var ed3 = isMemfsEdited(rp3);
+          if (wantText) return { text: typeof gr2.text === "string" ? gr2.text : decodeBytesCp1251(gr2.bytes), path: rp3, source: "memfs", edited: ed3 };
+          if (gr2.bytes) return { bytes: gr2.bytes, path: rp3, source: "memfs", edited: ed3 };
+        }
+      }
+      return null;
+    }
+
+    function resolveAssetMeta(relPath) {
+      var clean = normRel(relPath);
+      var meta = {
+        clean: clean,
+        activeSource: "",
+        inResmod: false,
+        resmodPath: "",
+        inMemfs: false,
+        memfsPath: "",
+        memfsEdited: false
+      };
+      if (!clean) return meta;
+      var low = clean.toLowerCase();
+      var bn = baseName(clean).toLowerCase();
+      var resmodExact = false;
+      var resmodBn = "";
+      var memfsExact = false;
+      var memfsBn = "";
+
+      if (win.AzIdeFs && typeof win.AzIdeFs.listFiles === "function" &&
+          win.AzIdeFs.getActiveProject && win.AzIdeFs.getActiveProject()) {
+        var pFiles = win.AzIdeFs.listFiles();
+        for (var i = 0; i < pFiles.length; i++) {
+          var f = pFiles[i];
+          if (!f || !f.path) continue;
+          var fp = normRel(f.path);
+          var fpLow = fp.toLowerCase();
+          var strippedLow = stripResmodPath(fp).toLowerCase();
+          if (fpLow === low || strippedLow === low || fpLow.endsWith("/" + low)) {
+            resmodExact = true;
+            meta.inResmod = true;
+            meta.resmodPath = fp;
+            break;
+          } else if (!resmodBn && baseName(fpLow) === bn) {
+            resmodBn = fp;
+          }
+        }
+      }
+
+      if (win.AzGameFs) {
+        if (typeof win.AzGameFs.exists === "function" && win.AzGameFs.exists(clean)) {
+          memfsExact = true;
+          meta.inMemfs = true;
+          meta.memfsPath = clean;
+          meta.memfsEdited = isMemfsEdited(clean);
+        } else if (typeof win.AzGameFs.exists === "function" && win.AzGameFs.exists(low)) {
+          memfsExact = true;
+          meta.inMemfs = true;
+          meta.memfsPath = low;
+          meta.memfsEdited = isMemfsEdited(low);
+        } else if (typeof win.AzGameFs.listFiles === "function") {
+          var gFiles = win.AzGameFs.listFiles();
+          for (var j = 0; j < gFiles.length; j++) {
+            var ge = gFiles[j];
+            var gs = typeof ge === "string" ? ge : (ge && (ge.rel || ge.path));
+            if (!gs) continue;
+            var gf = normRel(gs);
+            var gfLow = gf.toLowerCase();
+            if (gfLow === low || gfLow.endsWith("/" + low)) {
+              memfsExact = true;
+              meta.inMemfs = true;
+              meta.memfsPath = gf;
+              meta.memfsEdited = isMemfsEdited(gf);
+              break;
+            } else if (!memfsBn && baseName(gfLow) === bn) {
+              memfsBn = gf;
             }
           }
         }
       }
-      return null;
+
+      if (!resmodExact && !memfsExact) {
+        if (resmodBn) { meta.inResmod = true; meta.resmodPath = resmodBn; }
+        if (memfsBn) { meta.inMemfs = true; meta.memfsPath = memfsBn; meta.memfsEdited = isMemfsEdited(memfsBn); }
+      }
+
+      if (meta.inResmod) meta.activeSource = "resmod";
+      else if (meta.inMemfs) meta.activeSource = "memfs";
+      return meta;
+    }
+
+    function getFsSignature() {
+      var parts = [];
+      if (win.AzIdeFs && typeof win.AzIdeFs.listFiles === "function" &&
+          win.AzIdeFs.getActiveProject && win.AzIdeFs.getActiveProject()) {
+        var ap = win.AzIdeFs.getActiveProject();
+        var pf = win.AzIdeFs.listFiles();
+        var pSum = 0;
+        for (var i = 0; i < pf.length; i++) {
+          var f = pf[i];
+          if (!f) continue;
+          pSum += (f.size || 0) + (f.updatedAt || 0);
+        }
+        parts.push("P:" + (ap.id || "") + ":" + (ap.updatedAt || 0) + ":" + pf.length + ":" + pSum);
+      } else {
+        parts.push("P:0");
+      }
+      if (win.AzGameFs && typeof win.AzGameFs.listFiles === "function") {
+        var gf = win.AzGameFs.listFiles();
+        var rev = typeof win.AzGameFs.getRevision === "function" ? win.AzGameFs.getRevision() : 0;
+        parts.push("G:" + gf.length + ":" + rev);
+      } else {
+        parts.push("G:0");
+      }
+      return parts.join("|");
     }
 
     function isSameAssetCategory(extA, extB) {
@@ -312,6 +447,9 @@
 
       var entry = {
         path: clean,
+        resolvedPath: clean,
+        source: "",
+        edited: false,
         ready: false,
         failed: false,
         width: 0,
@@ -329,6 +467,9 @@
         entry.failed = true;
         return entry;
       }
+      entry.source = rec.source || "";
+      entry.resolvedPath = rec.path || clean;
+      entry.edited = !!rec.edited;
       entry.ext = extOf(rec.path || clean);
 
       if (entry.ext === ".tga" && win.AzTextureCodec && typeof win.AzTextureCodec.decodeTga === "function") {
@@ -596,6 +737,8 @@
       keyBinds = null;
       resIndex = null;
       menuFilesCache = null;
+      texCache = Object.create(null);
+      modelCache = Object.create(null);
       fontCache = Object.create(null);
       animCache = Object.create(null);
     }
@@ -603,6 +746,8 @@
     return {
       readText: readText,
       readBytes: readBytes,
+      resolveAssetMeta: resolveAssetMeta,
+      getFsSignature: getFsSignature,
       getTexture: getTexture,
       getTextureCanvas: getTextureCanvas,
       getMenuCfg: getMenuCfg,
@@ -1098,6 +1243,8 @@
       castleFade: [],
       castlePartTime: [],
       castlePartAlpha: [],
+      modelAngles: [],
+      modelAxisPhase: [],
       lockedCastle: -1,
       hidden: Object.create(null)
     };
@@ -1127,6 +1274,7 @@
       var nl = doc.lists.length;
       var ns = doc.sliders.length;
       var nc = doc.castleButtons.length;
+      var nm = doc.models.length;
       if (resetVals || state.buttonFade.length !== nb) state.buttonFade = new Array(nb).fill(0);
       if (resetVals || state.listHover.length !== nl) {
         state.listHover = [];
@@ -1148,6 +1296,19 @@
         state.castleFade = new Array(nc).fill(0);
         state.castlePartTime = new Array(nc).fill(0);
         state.castlePartAlpha = new Array(nc).fill(0);
+      }
+      if (resetVals) {
+        state.modelAngles = [];
+        state.modelAxisPhase = [];
+        for (var mi0 = 0; mi0 < nm; mi0++) {
+          state.modelAngles.push([0, 0, 0]);
+          state.modelAxisPhase.push(0);
+        }
+      } else {
+        while (state.modelAngles.length < nm) state.modelAngles.push([0, 0, 0]);
+        if (state.modelAngles.length > nm) state.modelAngles.length = nm;
+        while (state.modelAxisPhase.length < nm) state.modelAxisPhase.push(0);
+        if (state.modelAxisPhase.length > nm) state.modelAxisPhase.length = nm;
       }
     }
 
@@ -1307,17 +1468,64 @@
       tw.value = lerp(tw.from, tw.to, easeOutCubic(tw.elapsed / ANIM_HOVER_SCALE_DUR));
     }
 
-    function updateInteraction(dt, input, areaX, areaY, scale, cfg, forcedState, designMode) {
+    function updateInteraction(dt, input, areaX, areaY, scale, cfg, forcedState, designMode, selected) {
       if (!doc) return null;
       syncArrays(false);
-      var mx = input && input.hover ? input.x : -1e7;
-      var my = input && input.hover ? input.y : -1e7;
+      var lockToSelection = !!(designMode && selected && selected.type !== "header");
+      var mx = (!lockToSelection && input && input.hover) ? input.x : -1e7;
+      var my = (!lockToSelection && input && input.hover) ? input.y : -1e7;
       var clicked = !designMode && !!(input && input.clicked);
       var mouseDown = !designMode && !!(input && input.mouseDown);
       var clickedTarget = null;
 
       function inRect(x, y, w, h) {
         return mx >= x && mx <= x + w && my >= y && my <= y + h;
+      }
+
+      function isSelObj(t, idx) {
+        return !!(selected && selected.type === t && selected.index === idx);
+      }
+
+      function clearSelBg() {
+        state.selKind = "";
+        state.selIndex = -1;
+        state.selShowBg = false;
+        state.selGrow = 0;
+        state.selGrowElapsed = 0;
+      }
+
+      function computeLiveFocusInfo(kName, kIdx) {
+        if (!kName || kIdx < 0) return null;
+        if (kName === "button") {
+          var bb = doc.buttons[kIdx];
+          if (!bb || bb.isImageButton || isHidden("button", kIdx)) return null;
+          var br = computeButtonRect(bb, areaX, areaY, scale);
+          if (br.w <= 0 || br.h <= 0) return null;
+          var capLen = (bb.isHotkeyButton && bb.captionRectLength > 0) ? bb.captionRectLength * scale : 0;
+          return {
+            rect: { x: br.x - capLen, y: br.y, w: br.w + capLen, h: br.h },
+            showBg: !!(bb.isTextButton || bb.isHotkeyButton)
+          };
+        }
+        if (kName === "list") {
+          var ll = doc.lists[kIdx];
+          if (!ll || isHidden("list", kIdx) || ll.width <= 0 || ll.height <= 0) return null;
+          var lg = computeListGeom(ll, cfg, areaX, areaY, scale);
+          return {
+            rect: { x: lg.totalX - lg.capLen, y: lg.totalY, w: lg.totalW + lg.capLen, h: lg.totalH },
+            showBg: true
+          };
+        }
+        if (kName === "slider") {
+          var ss = doc.sliders[kIdx];
+          if (!ss || isHidden("slider", kIdx) || ss.width <= 0 || ss.height <= 0) return null;
+          var sg = computeSliderGeom(ss, areaX, areaY, scale);
+          return {
+            rect: { x: sg.totalX - sg.capLen, y: sg.totalY, w: sg.totalW + sg.capLen, h: sg.totalH },
+            showBg: true
+          };
+        }
+        return null;
       }
 
       state.helpText = doc.header.helpEmpty || "";
@@ -1328,20 +1536,27 @@
       }
 
       var kind = "", kindIdx = -1, kindRect = null, kindShowBg = false;
+      var hoveredImgBtnIdx = -1;
 
       // Buttons
       for (var i = 0; i < doc.buttons.length; i++) {
         var b = doc.buttons[i];
         var r = computeButtonRect(b, areaX, areaY, scale);
-        var hovered = !isHidden("button", i) && r.w > 0 && r.h > 0 && inRect(r.x, r.y, r.w, r.h);
-        var focused = hovered || (state.selKind === "button" && state.selIndex === i);
+        var hovered = !lockToSelection && !isHidden("button", i) && r.w > 0 && r.h > 0 && inRect(r.x, r.y, r.w, r.h);
+        var focused = lockToSelection
+          ? (!isHidden("button", i) && isSelObj("button", i))
+          : (designMode ? hovered : (hovered || (state.selKind === "button" && state.selIndex === i)));
         state.buttonFade[i] = moveToward(state.buttonFade[i], controlFade(focused ? 1 : 0, forcedState), dt * 6);
-        if (hovered && !b.isImageButton) {
-          var capLen = (b.isHotkeyButton && b.captionRectLength > 0) ? b.captionRectLength * scale : 0;
-          kind = "button";
-          kindIdx = i;
-          kindRect = { x: r.x - capLen, y: r.y, w: r.w + capLen, h: r.h };
-          kindShowBg = b.isTextButton || b.isHotkeyButton;
+        if (hovered) {
+          if (!b.isImageButton) {
+            var capLen = (b.isHotkeyButton && b.captionRectLength > 0) ? b.captionRectLength * scale : 0;
+            kind = "button";
+            kindIdx = i;
+            kindRect = { x: r.x - capLen, y: r.y, w: r.w + capLen, h: r.h };
+            kindShowBg = b.isTextButton || b.isHotkeyButton;
+          } else {
+            hoveredImgBtnIdx = i;
+          }
         }
         if (hovered && clicked) {
           clickedTarget = { type: "button", index: i, item: b };
@@ -1353,10 +1568,13 @@
         var l = doc.lists[li];
         if (!l.items.length || isHidden("list", li)) continue;
         var g = computeListGeom(l, cfg, areaX, areaY, scale);
-        var lHov = inRect(g.totalX, g.arrowYT, g.arrowW, g.arrowH);
-        var rHov = inRect(g.totalX + g.totalW - g.arrowW, g.arrowYT, g.arrowW, g.arrowH);
-        var rowHov = inRect(g.totalX - g.capLen, g.totalY, g.totalW + g.capLen, g.totalH);
-        updateHoverTween(state.listHover[li], controlFade((rowHov || (state.selKind === "list" && state.selIndex === li)) ? 1 : 0, forcedState) > 0.5, dt);
+        var lHov = !lockToSelection && inRect(g.totalX, g.arrowYT, g.arrowW, g.arrowH);
+        var rHov = !lockToSelection && inRect(g.totalX + g.totalW - g.arrowW, g.arrowYT, g.arrowW, g.arrowH);
+        var rowHov = !lockToSelection && inRect(g.totalX - g.capLen, g.totalY, g.totalW + g.capLen, g.totalH);
+        var listFocused = lockToSelection
+          ? isSelObj("list", li)
+          : (designMode ? rowHov : (rowHov || (state.selKind === "list" && state.selIndex === li)));
+        updateHoverTween(state.listHover[li], controlFade(listFocused ? 1 : 0, forcedState) > 0.5, dt);
         state.listLeftFade[li] = moveToward(state.listLeftFade[li], lHov ? 1 : 0, dt * 4);
         state.listRightFade[li] = moveToward(state.listRightFade[li], rHov ? 1 : 0, dt * 4);
         var n = l.items.length;
@@ -1375,8 +1593,11 @@
         var s = doc.sliders[si];
         if (s.width <= 0 || s.height <= 0 || isHidden("slider", si)) continue;
         var sg = computeSliderGeom(s, areaX, areaY, scale);
-        var sHov = inRect(sg.totalX - sg.capLen, sg.totalY, sg.totalW + sg.capLen, sg.totalH);
-        updateHoverTween(state.sliderHover[si], controlFade((sHov || (state.selKind === "slider" && state.selIndex === si)) ? 1 : 0, forcedState) > 0.5, dt);
+        var sHov = !lockToSelection && inRect(sg.totalX - sg.capLen, sg.totalY, sg.totalW + sg.capLen, sg.totalH);
+        var sliderFocused = lockToSelection
+          ? isSelObj("slider", si)
+          : (designMode ? sHov : (sHov || (state.selKind === "slider" && state.selIndex === si)));
+        updateHoverTween(state.sliderHover[si], controlFade(sliderFocused ? 1 : 0, forcedState) > 0.5, dt);
         if (sHov && clicked) state.activeSlider = si;
         if (state.activeSlider === si) {
           if (mouseDown) {
@@ -1386,7 +1607,7 @@
             state.activeSlider = -1;
           }
         }
-        state.sliderKnobFade[si] = moveToward(state.sliderKnobFade[si], (sHov || state.activeSlider === si) ? 1 : 0, dt * 8);
+        state.sliderKnobFade[si] = moveToward(state.sliderKnobFade[si], (lockToSelection ? sliderFocused : (sHov || state.activeSlider === si)) ? 1 : 0, dt * 8);
         if (sHov) {
           kind = "slider";
           kindIdx = si;
@@ -1395,16 +1616,47 @@
         }
       }
 
-      if (kind) {
+      if (lockToSelection) {
+        // While an element is selected in Constructor, lock focus strictly to it and sync bounds live
+        var selInfo = computeLiveFocusInfo(selected.type, selected.index);
+        if (selInfo) {
+          if (selected.type !== state.selKind || selected.index !== state.selIndex) {
+            state.selKind = selected.type;
+            state.selIndex = selected.index;
+            state.selShowBg = selInfo.showBg;
+            state.selGrowElapsed = 0;
+            state.selGrow = 0;
+          } else {
+            state.selShowBg = selInfo.showBg;
+          }
+          state.selRect = selInfo.rect;
+        } else {
+          clearSelBg();
+        }
+      } else if (kind) {
         if (kind !== state.selKind || kindIdx !== state.selIndex) {
           state.selKind = kind;
           state.selIndex = kindIdx;
           state.selShowBg = kindShowBg;
           state.selGrowElapsed = 0;
           state.selGrow = 0;
+        } else {
+          state.selShowBg = kindShowBg;
         }
         state.selRect = kindRect;
+      } else if (designMode) {
+        clearSelBg();
+      } else if (state.selKind) {
+        // Re-validate and re-sync active focus rect every frame so resize/delete never leaves stale backdrop
+        var liveInfo = computeLiveFocusInfo(state.selKind, state.selIndex);
+        if (liveInfo) {
+          state.selRect = liveInfo.rect;
+          state.selShowBg = liveInfo.showBg;
+        } else {
+          clearSelBg();
+        }
       }
+
       if (state.selShowBg) {
         state.selGrowElapsed += dt;
         state.selGrow = easeOutCubic(state.selGrowElapsed / ANIM_SEL_GROW_DUR);
@@ -1419,6 +1671,12 @@
       } else if (state.selKind === "slider" && doc.sliders[state.selIndex]) {
         var ss = doc.sliders[state.selIndex];
         pickHelp(ss.helpText, ss.warningText, forcedState === "disabled");
+      } else if (lockToSelection && selected && selected.type === "button" && doc.buttons[selected.index]) {
+        var sb2 = doc.buttons[selected.index];
+        pickHelp(sb2.helpText, sb2.warningText, forcedState === "disabled");
+      } else if (!lockToSelection && hoveredImgBtnIdx >= 0 && doc.buttons[hoveredImgBtnIdx]) {
+        var sb3 = doc.buttons[hoveredImgBtnIdx];
+        pickHelp(sb3.helpText, sb3.warningText, forcedState === "disabled");
       }
 
       // Castles
@@ -1427,19 +1685,22 @@
       for (var ci = 0; ci < doc.castleButtons.length; ci++) {
         var cb = doc.castleButtons[ci];
         var cr = computeCastleRect(cb, areaX, areaY, scale);
-        var cHov = !isHidden("castle", ci) && inRect(cr.x, cr.y, cr.w, cr.h);
+        var cHov = !lockToSelection && !isHidden("castle", ci) && inRect(cr.x, cr.y, cr.w, cr.h);
+        var cSel = !isHidden("castle", ci) && isSelObj("castle", ci);
         var en = forcedState === "disabled" ? false : castleEnabled(cb);
         if (clicked && cHov) {
           if (en) state.lockedCastle = ci;
           clickedTarget = { type: "castle", index: ci, item: cb };
         }
-        var active = cHov || (en && state.lockedCastle === ci);
+        var active = lockToSelection ? cSel : (cHov || (en && state.lockedCastle === ci));
         var k = 1 - Math.exp(-actSpeed * 3 * dt);
         state.castleFade[ci] = clamp(state.castleFade[ci] + (controlFade(active ? 1 : 0, forcedState) - state.castleFade[ci]) * k, 0, 1);
         state.castlePartTime[ci] += dt * partSpeed * (0.2 + 0.8 * state.castlePartAlpha[ci]);
-        var showParts = en && (state.lockedCastle === ci || forcedState === "active");
+        var showParts = lockToSelection
+          ? (en && (cSel || forcedState === "active"))
+          : (en && (state.lockedCastle === ci || forcedState === "active"));
         state.castlePartAlpha[ci] = moveToward(state.castlePartAlpha[ci], showParts ? 1 : 0, dt * (showParts ? (1 / 0.45) : (1 / 0.25)));
-        if (cHov) pickHelp(cb.help, cb.warning, !en);
+        if (lockToSelection ? cSel : cHov) pickHelp(cb.help, cb.warning, !en);
       }
 
       state.helpPulseTime += dt;
@@ -1506,6 +1767,7 @@
       var showBounds = !!opts.showBounds;
       var selected = opts.selected || null;
       var selection = Array.isArray(opts.selection) ? opts.selection : (selected ? [selected] : []);
+      var lockToSelection = !!(designMode && selected && selected.type !== "header");
       var transparentBg = !!opts.transparentBg;
 
       var fitScale = Math.min(viewW / GAME_W, viewH / GAME_H);
@@ -1520,7 +1782,7 @@
 
       var clickedTarget = null;
       if (!opts.offscreen) {
-        clickedTarget = updateInteraction(dt, opts.input, areaX, areaY, scale, cfg, forcedState, designMode);
+        clickedTarget = updateInteraction(dt, opts.input, areaX, areaY, scale, cfg, forcedState, designMode, selected);
       } else {
         syncArrays(false);
       }
@@ -1681,8 +1943,8 @@
       var partTexEntry = cfg.ctrlCastleAnim.partTex ? assetStore.getTexture(cfg.ctrlCastleAnim.partTex) : null;
       var pw = (cfg.ctrlCastleAnim.loaded ? cfg.ctrlCastleAnim.partSizeX : 20) * scale * 0.35;
       var ph = (cfg.ctrlCastleAnim.loaded ? cfg.ctrlCastleAnim.partSizeY : 20) * scale * 0.35;
-      var mxIn = opts.input && opts.input.hover ? opts.input.x : -1e7;
-      var myIn = opts.input && opts.input.hover ? opts.input.y : -1e7;
+      var mxIn = (!lockToSelection && opts.input && opts.input.hover) ? opts.input.x : -1e7;
+      var myIn = (!lockToSelection && opts.input && opts.input.hover) ? opts.input.y : -1e7;
 
       for (var cbi = 0; cbi < doc.castleButtons.length; cbi++) {
         if (isHidden("castle", cbi)) continue;
@@ -1695,11 +1957,13 @@
         var actFade = state.castleFade[cbi] || 0;
         var partAlpha = state.castlePartAlpha[cbi] || 0;
         var partTime = state.castlePartTime[cbi] || 0;
-        var hovered = mxIn >= cr.x && mxIn <= cr.x + cr.w && myIn >= cr.y && myIn <= cr.y + cr.h;
+        var hovered = lockToSelection
+          ? isSelCastle
+          : (mxIn >= cr.x && mxIn <= cr.x + cr.w && myIn >= cr.y && myIn <= cr.y + cr.h);
         var partCount = clamp(cb.partCount || 0, 0, 1000);
 
         // Road trail ($text_castle via way_ng)
-        var activeCastle = (enabled && state.lockedCastle === cbi) || isSelCastle;
+        var activeCastle = lockToSelection ? isSelCastle : ((enabled && state.lockedCastle === cbi) || isSelCastle);
         if (activeCastle && cb.textCastle && cb.textCastle.text && cb.textCastle.text !== "-") {
           var roadFont = assetStore.getFont(cb.textCastle.fontId || "way_ng");
           if (roadFont) {
@@ -1786,6 +2050,23 @@
 
       // Layer 7: $models (WebGL 3D pass with 60 deg FOV perspective)
       if (doc.models.length > 0) {
+        var TWO_PI = Math.PI * 2;
+        function wrap2Pi(a) {
+          a = a % TWO_PI;
+          return a < 0 ? a + TWO_PI : a;
+        }
+        for (var mu = 0; mu < doc.models.length; mu++) {
+          var mUp = doc.models[mu];
+          if (mUp.hasAxis) {
+            state.modelAxisPhase[mu] = wrap2Pi((state.modelAxisPhase[mu] || 0) + (mUp.aspeed || 0) * dt);
+          } else {
+            var maUp = state.modelAngles[mu];
+            if (!maUp) maUp = state.modelAngles[mu] = [0, 0, 0];
+            maUp[0] = Math.abs(mUp.rotateX || 0) > 1e-6 ? wrap2Pi(maUp[0] + mUp.rotateX * dt) : 0;
+            maUp[1] = Math.abs(mUp.rotateY || 0) > 1e-6 ? wrap2Pi(maUp[1] + mUp.rotateY * dt) : 0;
+            maUp[2] = Math.abs(mUp.rotateZ || 0) > 1e-6 ? wrap2Pi(maUp[2] + mUp.rotateZ * dt) : 0;
+          }
+        }
         var visibleModels = [];
         for (var mi = 0; mi < doc.models.length; mi++) {
           if (!isHidden("model", mi)) visibleModels.push(mi);
@@ -1805,30 +2086,42 @@
             var mdl = mItem.modelPath ? assetStore.getModel(mItem.modelPath) : null;
             var rot;
             if (mItem.hasAxis) {
-              rot = matRotationAxis(mItem.axisX, mItem.axisY, mItem.axisZ, Math.sin(tSec * mItem.aspeed) * mItem.aamp);
+              rot = matRotationAxis(mItem.axisX, mItem.axisY, mItem.axisZ, Math.sin(state.modelAxisPhase[idx] || 0) * mItem.aamp);
             } else {
-              var rx = (mItem.hasOrient ? mItem.orientX : 0) + ((tSec * mItem.rotateX) % (Math.PI * 2));
-              var ry = (mItem.hasOrient ? mItem.orientY : 0) + ((tSec * mItem.rotateY) % (Math.PI * 2));
-              var rz = (mItem.hasOrient ? mItem.orientZ : 0) + ((tSec * mItem.rotateZ) % (Math.PI * 2));
-              rot = matRotationRPY(rx, ry, rz);
+              var ma = state.modelAngles[idx] || [0, 0, 0];
+              rot = matRotationModelXYZ(ma[0], ma[1], ma[2]);
             }
             var world = matRowMul(rot, matTranslation(mItem.posX, mItem.posY, mItem.posZ));
 
+            // Exact game.exe ui_ModelParse + Scene_DrawModels frame behavior:
+            // anim_range only plays when anim_fps != 0; otherwise model stays on $frame (default 0).
+            var curFrame = mItem.hasFrame ? mItem.frame : 0;
+            var fpsAbs = Math.abs(mItem.animFps || 0);
+            if (mItem.hasAnimRange && fpsAbs > 1e-6) {
+              var r0 = Math.abs(mItem.animRangeStart || 0);
+              var r1 = Math.abs(mItem.animRangeEnd || 0);
+              var rLo = Math.min(r0, r1);
+              var rHi = Math.max(r0, r1);
+              var span = rHi - rLo;
+              if (span > 1e-6) {
+                var speed = r1 < r0 ? -fpsAbs : fpsAbs;
+                var phase = (tSec * speed) % span;
+                if (phase < 0) phase += span;
+                curFrame = rLo + phase;
+              } else {
+                curFrame = rLo;
+              }
+            }
             var fLo = -1, fHi = -1, fLerp = 0;
-            if (mItem.hasAnimRange && mItem.animRangeEnd >= mItem.animRangeStart) {
-              var rLen = mItem.animRangeEnd - mItem.animRangeStart + 1;
-              var phase = (tSec * Math.max(1, mItem.animFps)) % rLen;
-              if (phase < 0) phase += rLen;
-              var i0 = Math.floor(phase);
-              fLerp = phase - i0;
-              var i1 = rLen <= 1 ? i0 : ((i0 + 1) % rLen);
-              fLo = mItem.animRangeStart + i0;
-              fHi = mItem.animRangeStart + i1;
-            } else if (mItem.hasFrame) {
-              fLo = fHi = mItem.frame;
+            if (curFrame !== 0) {
+              var fi0 = Math.floor(curFrame);
+              fLerp = curFrame - fi0;
+              fLo = fi0;
+              fHi = fi0 + 1;
             }
 
-            var texRel = mItem.texPath || (mItem.modelPath && resIdx ? resIdx.resolveTextureForModel(mItem.modelPath, "") : "");
+            // Exact game.exe behavior: omitting $tex renders the model untextured
+            var texRel = mItem.texPath || "";
             var mTex = texRel ? assetStore.getTexture(texRel) : null;
             if (glR.available && mdl) {
               glR.drawModel(mdl, proj, world, mTex, [1, 1, 1, 1], fLo, fHi, fLerp, 1.05);
@@ -1904,7 +2197,9 @@
             drawFontLayout(ctx, defFont, cLay, capX, capY, cs.rgba, assetStore);
           }
           if (lst.items.length > 0) {
-            var rHov2 = mxIn >= lg.totalX - lg.capLen && mxIn <= lg.totalX + lg.totalW && myIn >= lg.totalY && myIn <= lg.totalY + lg.totalH;
+            var rHov2 = lockToSelection
+              ? !!(selected && selected.type === "list" && selected.index === li2)
+              : (mxIn >= lg.totalX - lg.capLen && mxIn <= lg.totalX + lg.totalW && myIn >= lg.totalY && myIn <= lg.totalY + lg.totalH);
             var isty = itemAnimStyle(cfg.ctrlAnim.anim, controlFade(rHov2 ? 1 : 0, forcedState), scale, forcedState);
             var cur = ((state.listIndex[li2] || 0) % lst.items.length + lst.items.length) % lst.items.length;
             var iLay = measureFontLine(defFont, lst.items[cur], isty.sx, isty.sy);
@@ -1955,7 +2250,9 @@
           ctx.restore();
         }
         if (defFont && sl.caption) {
-          var sHov2 = mxIn >= sg2.totalX - sg2.capLen && mxIn <= sg2.totalX + sg2.totalW && myIn >= sg2.totalY && myIn <= sg2.totalY + sg2.totalH;
+          var sHov2 = lockToSelection
+            ? !!(selected && selected.type === "slider" && selected.index === si2)
+            : (mxIn >= sg2.totalX - sg2.capLen && mxIn <= sg2.totalX + sg2.totalW && myIn >= sg2.totalY && myIn <= sg2.totalY + sg2.totalH);
           var sSty = itemAnimStyle(cfg.ctrlAnim.anim, controlFade(sHov2 ? 1 : 0, forcedState), scale, forcedState);
           var sLay = measureFontLine(defFont, sl.caption, sSty.sx, sSty.sy);
           var scx = sg2.totalX - sLay.advanceWidth - 10 * scale + sl.captionOffsetX * scale;
@@ -2083,7 +2380,7 @@
           var isMenuItem = !cb2.isTextButton && !cb2.isImageButton && !cb2.isHotkeyButton;
           if (!isMenuItem || !cb2.cursor3d || !cb2.cursor3d.enabled || isHidden("button", ci2)) continue;
           var pinned = !!(selected && selected.type === "button" && selected.index === ci2);
-          if ((state.buttonFade[ci2] || 0) >= 0.5 || pinned) activeCursors.push(cb2.cursor3d);
+          if (lockToSelection ? pinned : ((state.buttonFade[ci2] || 0) >= 0.5 || pinned)) activeCursors.push(cb2.cursor3d);
         }
         if (activeCursors.length > 0) {
           var curMdl = assetStore.getModel(curModelPath);
@@ -2174,6 +2471,11 @@
         if (sRef) selLookup[sRef.type + ":" + sRef.index] = true;
       }
       var activeHandles = null;
+      var activeHandleBox = null;
+      var resizeInfo = null;
+      if (designMode && selection.length > 0 && win.AzMenuEdit && typeof win.AzMenuEdit.analyzeSelectionResize === "function") {
+        resizeInfo = win.AzMenuEdit.analyzeSelectionResize(doc, selection, hitBoxes);
+      }
       if (showBounds || selection.length > 0) {
         ctx.save();
         for (var hi = 0; hi < hitBoxes.length; hi++) {
@@ -2218,20 +2520,30 @@
             ctx.textAlign = "left";
             ctx.textBaseline = "middle";
             ctx.fillText(tag, hb.x + 5, ty + 8);
+          }
+        }
 
-            if (designMode && selection.length === 1 && hb.type !== "table") {
-              activeHandles = getHandlePoints(hb);
-              for (var hpi = 0; hpi < activeHandles.length; hpi++) {
-                var hp = activeHandles[hpi];
-                ctx.beginPath();
-                ctx.arc(hp.x, hp.y, 4.2, 0, Math.PI * 2);
-                ctx.fillStyle = "#f8fafc";
-                ctx.fill();
-                ctx.lineWidth = 1.5;
-                ctx.strokeStyle = "#0284c7";
-                ctx.stroke();
-              }
-            }
+        // Draw 8-point resize handles on single or homogeneous multi-selection union box
+        if (designMode && resizeInfo && resizeInfo.canResize && resizeInfo.unionBox) {
+          var ub = resizeInfo.unionBox;
+          activeHandleBox = ub;
+          if (resizeInfo.items.length > 1) {
+            ctx.strokeStyle = "rgba(56,189,248,0.9)";
+            ctx.lineWidth = 1.5;
+            ctx.setLineDash([5, 3]);
+            ctx.strokeRect(ub.x + 0.5, ub.y + 0.5, Math.max(2, ub.w - 1), Math.max(2, ub.h - 1));
+            ctx.setLineDash([]);
+          }
+          activeHandles = getHandlePoints(ub);
+          for (var hpi = 0; hpi < activeHandles.length; hpi++) {
+            var hp = activeHandles[hpi];
+            ctx.beginPath();
+            ctx.arc(hp.x, hp.y, 4.2, 0, Math.PI * 2);
+            ctx.fillStyle = "#f8fafc";
+            ctx.fill();
+            ctx.lineWidth = 1.5;
+            ctx.strokeStyle = "#0284c7";
+            ctx.stroke();
           }
         }
         ctx.restore();
@@ -2278,6 +2590,8 @@
       lastLayout.scale = scale;
       lastLayout.hitBoxes = hitBoxes;
       lastLayout.activeHandles = activeHandles;
+      lastLayout.activeHandleBox = activeHandleBox;
+      lastLayout.resizeInfo = resizeInfo;
 
       return {
         areaX: areaX,

@@ -254,6 +254,7 @@
     events: [],
     nextEvId: 1,
     totalEvents: 0,
+    writeRev: 0,
     stats: {},          // relLower -> { rel, lastKind, lastAt, reads, writes, creates, deletes, mods, misses, bytesRead, bytesWritten }
     dirActivity: {},    // dirLower -> { lastKind, lastAt, count }
     originals: {},      // rel -> Uint8Array | null (null means created by user in inspector)
@@ -886,6 +887,7 @@
       } else {
         state.edited[clean] = true;
       }
+      state.writeRev++;
       state.treeDirty = true;
       state.treeUiDirty = true;
       flushUi();
@@ -939,6 +941,7 @@
           delete state.protectedOnQuit[clean.toLowerCase()];
         }
       }
+      state.writeRev++;
       state.treeDirty = true;
       state.treeUiDirty = true;
       flushUi();
@@ -961,6 +964,7 @@
       } else {
         state.edited[clean] = true;
       }
+      state.writeRev++;
       state.treeDirty = true;
       state.treeUiDirty = true;
       flushUi();
@@ -1744,6 +1748,7 @@
     revealAndOpen: revealAndOpen,
     renderBinaryInspector: renderBinaryInspector,
     getEventCount: function () { return state.events.length; },
+    getRevision: function () { return state.writeRev; },
     getFileCount: function () { return state.files.length; },
     listFiles: function () {
       if (state.FS && (!state.files.length || state.treeDirty)) scanMemfs();

@@ -598,8 +598,7 @@
         return lb + "\t$item" + lb + "\t{" + lb +
           '\t\t$model ""' + lb +
           "\t\t$pos " + mx + " " + my + " -10" + lb +
-          "\t\t$orient 0 0 0" + lb +
-          "\t\t$rotate 0 1 0" + lb +
+          "\t\t$rotate 0 -1 0" + lb +
           "\t}" + lb;
       },
       idPrefix: "MODEL"
@@ -692,7 +691,94 @@
     if (ref.type === "model") return doc.models[ref.index] || null;
     if (ref.type === "castle") return doc.castleButtons[ref.index] || null;
     if (ref.type === "table") return doc.tables[ref.index] || null;
+    // Dynamic lookup for any custom / mod-provided collection on doc
+    if (ref.type && Array.isArray(doc[ref.type])) return doc[ref.type][ref.index] || null;
+    if (ref.type && Array.isArray(doc[ref.type + "s"])) return doc[ref.type + "s"][ref.index] || null;
     return null;
+  }
+
+  /* ---------- Structural Resize Capability & Multi-Select Type Matching ---------- */
+  function detectItemResizeKind(item, doc) {
+    if (!item || typeof item !== "object") return null;
+    if (typeof item.fontScaleX === "number" && typeof item.fontScaleY === "number" &&
+        typeof item.x === "number" && typeof item.y === "number") {
+      return { kind: "fontScale", sizeKey: "$font_scale" };
+    }
+    if (typeof item.posX === "number" && typeof item.posY === "number" && typeof item.posZ === "number") {
+      return { kind: "depth3d", sizeKey: "$pos" };
+    }
+    if (Array.isArray(item.pos) && item.pos.length >= 2 &&
+        Array.isArray(item.rectSize) && item.rectSize.length >= 2) {
+      return { kind: "posRectSize", sizeKey: "$rect_size" };
+    }
+    if (typeof item.x === "number" && typeof item.y === "number" &&
+        typeof item.width === "number" && typeof item.height === "number") {
+      var sizeKey = "";
+      if (doc && doc.rawText && item.src && item.src.innerBegin != null && item.src.innerEnd != null) {
+        var blk = doc.rawText.slice(item.src.innerBegin, item.src.innerEnd);
+        if (findBlockProp(blk, "$size").found) sizeKey = "$size";
+        else if (findBlockProp(blk, "$rect_size").found) sizeKey = "$rect_size";
+      }
+      if (!sizeKey) {
+        sizeKey = (item.texturePath !== undefined || item.texturePaths !== undefined) ? "$size" : "$rect_size";
+      }
+      return { kind: "box2d", sizeKey: sizeKey };
+    }
+    return null;
+  }
+
+  function itemStructuralType(ref, item) {
+    if (!ref || !ref.type) return "";
+    if (item && item.sectionKey) return ref.type + ":" + item.sectionKey;
+    return String(ref.type);
+  }
+
+  function analyzeSelectionResize(doc, selection, hitBoxes) {
+    var empty = { canResize: false, typeKey: "", resizeKind: null, items: [], unionBox: null };
+    if (!doc || !Array.isArray(selection) || !selection.length || !Array.isArray(hitBoxes)) return empty;
+
+    var hbMap = Object.create(null);
+    for (var hi = 0; hi < hitBoxes.length; hi++) {
+      var h = hitBoxes[hi];
+      hbMap[h.type + ":" + h.index] = h;
+    }
+
+    var commonType = null;
+    var commonKind = null;
+    var items = [];
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+
+    for (var i = 0; i < selection.length; i++) {
+      var ref = selection[i];
+      if (!ref || !ref.type) return empty;
+      var hb = hbMap[ref.type + ":" + ref.index];
+      var item = (hb && hb.item) || getItemByRef(doc, ref);
+      if (!hb || !item) return empty;
+      var rk = detectItemResizeKind(item, doc);
+      if (!rk) return empty;
+      var tk = itemStructuralType(ref, item);
+      if (!tk) return empty;
+      if (commonType === null) {
+        commonType = tk;
+        commonKind = rk;
+      } else if (tk !== commonType || rk.kind !== commonKind.kind) {
+        return empty;
+      }
+      items.push({ ref: { type: ref.type, index: ref.index }, item: item, box: hb, resizeKind: rk });
+      if (hb.x < minX) minX = hb.x;
+      if (hb.y < minY) minY = hb.y;
+      if (hb.x + hb.w > maxX) maxX = hb.x + hb.w;
+      if (hb.y + hb.h > maxY) maxY = hb.y + hb.h;
+    }
+
+    if (!items.length || !(maxX > minX) || !(maxY > minY)) return empty;
+    return {
+      canResize: true,
+      typeKey: commonType,
+      resizeKind: commonKind,
+      items: items,
+      unionBox: { x: minX, y: minY, w: maxX - minX, h: maxY - minY }
+    };
   }
 
   function deleteElements(text, doc, items) {
@@ -1365,6 +1451,9 @@
     reorderCastleImage: reorderCastleImage,
     addChainSubBlock: addChainSubBlock,
     extractScriptSnippet: extractScriptSnippet,
-    getItemByRef: getItemByRef
+    getItemByRef: getItemByRef,
+    detectItemResizeKind: detectItemResizeKind,
+    itemStructuralType: itemStructuralType,
+    analyzeSelectionResize: analyzeSelectionResize
   };
 });

@@ -99,6 +99,9 @@
     for (var i = 0; i < hosts.length; i++) AF.renderSwitch(hosts[i]);
     AF.apply();
   }
+  document.addEventListener("contextmenu", function (e) {
+    e.preventDefault();
+  });
   if (document.body) boot();
   else document.addEventListener("DOMContentLoaded", boot);
 })();
