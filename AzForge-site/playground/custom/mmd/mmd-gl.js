@@ -650,18 +650,26 @@
       var nv = model.numVerts;
       var m = getCameraMatrices();
       var hidden = buildHiddenVertMask(visibleParts);
-      var best = -1, bestScore = 13, bestDepth = 2;
+      // Prefer frontmost (smallest NDC depth) vertex within tight 10px radius; fall back to 14px
+      var nearBest = -1, nearDepth = 2, nearDist = 11;
+      var farBest = -1, farDepth = 2, farDist = 15;
       for (var i = 0; i < nv; i++) {
         if (hidden && hidden[i]) continue;
         var o = i * 8;
         var p = projectPoint([verts[o], verts[o + 1], verts[o + 2]], m);
         if (!p.visible) continue;
         var d = Math.hypot(p.x - cssX, p.y - cssY);
-        if (d < 12 && (d < bestScore - 2 || (Math.abs(d - bestScore) <= 2 && p.depth < bestDepth))) {
-          best = i; bestScore = d; bestDepth = p.depth;
+        if (d <= 10) {
+          if (p.depth < nearDepth - 0.002 || (Math.abs(p.depth - nearDepth) <= 0.002 && d < nearDist)) {
+            nearBest = i; nearDepth = p.depth; nearDist = d;
+          }
+        } else if (d <= 14) {
+          if (p.depth < farDepth - 0.002 || (Math.abs(p.depth - farDepth) <= 0.002 && d < farDist)) {
+            farBest = i; farDepth = p.depth; farDist = d;
+          }
         }
       }
-      return best;
+      return nearBest >= 0 ? nearBest : farBest;
     }
 
     function pickTriangle(cssX, cssY, frameIdx, visibleParts) {
@@ -1318,17 +1326,38 @@
 
       if (opts.editMode && model.frames[f0]) {
         var ev = model.frames[f0].verts;
+        var eIdx = model.frames[f0].indices;
         var hid = buildHiddenVertMask(opts.visibleParts);
+        var usedMask = new Uint8Array(model.numVerts);
+        for (var ui = 0; ui < eIdx.length; ui++) {
+          if (eIdx[ui] < model.numVerts) usedMask[eIdx[ui]] = 1;
+        }
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        var isoPts = [];
         if (opts.selectKind === "verts") {
           var unselPts = [];
           for (var vi = 0; vi < model.numVerts; vi++) {
             if ((hid && hid[vi]) || (selMask && selMask[vi])) continue;
             var vo = vi * 8;
-            unselPts.push(ev[vo], ev[vo + 1], ev[vo + 2], 0.62, 0.72, 0.88);
+            if (!usedMask[vi]) {
+              isoPts.push(ev[vo], ev[vo + 1], ev[vo + 2], 0.99, 0.76, 0.24);
+            } else {
+              unselPts.push(ev[vo], ev[vo + 1], ev[vo + 2], 0.62, 0.72, 0.88);
+            }
           }
           drawPointBuffer(unselPts, 4.0, mvp, 0.72);
+        } else {
+          for (var vi2 = 0; vi2 < model.numVerts; vi2++) {
+            if (usedMask[vi2] || (selMask && selMask[vi2])) continue;
+            var vo2 = vi2 * 8;
+            isoPts.push(ev[vo2], ev[vo2 + 1], ev[vo2 + 2], 0.99, 0.76, 0.24);
+          }
+        }
+        if (isoPts.length) {
+          gl.disable(gl.DEPTH_TEST);
+          drawPointBuffer(isoPts, 6.5, mvp, 0.95);
+          gl.enable(gl.DEPTH_TEST);
         }
         if (sel) {
           var selPts = [];

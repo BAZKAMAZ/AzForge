@@ -98,6 +98,41 @@
 
     var adjacency = null;
     var adjSig = "";
+    var txSession = null;
+
+    function resetGroupTxInputs() {
+      es.groupShift = [0, 0, 0];
+      es.groupScale = [1, 1, 1];
+      es.groupRot = [0, 0, 0];
+    }
+
+    function finalizeTxSession(container, keepKind) {
+      if (txSession) {
+        codec.recomputeModelBounds(model);
+        txSession = null;
+      }
+      if (keepKind !== "move") es.groupShift = [0, 0, 0];
+      if (keepKind !== "scale") es.groupScale = [1, 1, 1];
+      if (keepKind !== "rotate") es.groupRot = [0, 0, 0];
+      if (container) {
+        if (keepKind !== "move") {
+          var dxE = container.querySelector("#azmeDx"), dyE = container.querySelector("#azmeDy"), dzE = container.querySelector("#azmeDz");
+          if (dxE) dxE.value = "0"; if (dyE) dyE.value = "0"; if (dzE) dzE.value = "0";
+        }
+        if (keepKind !== "scale") {
+          var sxE = container.querySelector("#azmeSx"), syE = container.querySelector("#azmeSy"), szE = container.querySelector("#azmeSz");
+          if (sxE) sxE.value = "1"; if (syE) syE.value = "1"; if (szE) szE.value = "1";
+        }
+        if (keepKind !== "rotate") {
+          var rxE = container.querySelector("#azmeRx"), ryE = container.querySelector("#azmeRy"), rzE = container.querySelector("#azmeRz");
+          if (rxE) rxE.value = "0"; if (ryE) ryE.value = "0"; if (rzE) rzE.value = "0";
+        }
+      }
+    }
+
+    function popUnusedUndo() {
+      if (es.undo.length) es.undo.pop();
+    }
 
     function ensureAdjacency() {
       if (!model || !model.frames.length) return [];
@@ -130,6 +165,8 @@
     }
 
     function applySnapshot(snap) {
+      txSession = null;
+      resetGroupTxInputs();
       codec.restoreMmdSnapshot(model, snap.modelSnap);
       st.clips = cloneClips(snap.clipsSnap);
       st.frameFloat = Math.max(1, Math.min(model.numFrames, snap.frameFloat || 1));
@@ -192,6 +229,7 @@
     }
 
     function setSelection(arr) {
+      finalizeTxSession(null, "");
       var seen = Object.create(null);
       var out = [];
       for (var i = 0; i < arr.length; i++) {
@@ -284,43 +322,46 @@
     }
 
     function onCanvasPointerDown(ev, cssX, cssY) {
-      if (!editable || st.workMode !== "model" || ev.button !== 0 || ev.shiftKey || ev.altKey) {
+      if (!editable || st.workMode !== "model" || ev.button !== 0 || ev.altKey) {
         return false;
       }
       var ren = host.getRenderer();
       if (!ren) return false;
-      var center = getSelectionCenter();
-      var axis = center ? ren.pickGizmoAxis(cssX, cssY, center, es.gizmoMode) : -1;
-      if (axis >= 0) {
-        pushUndo();
-        var f0 = curFrame0();
-        var fStart = es.applyAllFrames ? 0 : f0;
-        var fEnd = es.applyAllFrames ? model.frames.length - 1 : f0;
-        var orig = [];
-        for (var f = fStart; f <= fEnd; f++) orig.push(new Float32Array(model.frames[f].verts));
-        drag.active = true;
-        drag.kind = "gizmo";
-        drag.axis = axis;
-        drag.startX = cssX;
-        drag.startY = cssY;
-        drag.moved = false;
-        drag.center = center.slice();
-        drag.metrics = ren.getAxisScreenMetrics(center, axis);
-        drag.origFrames = orig;
-        drag.fStart = fStart;
-        drag.fEnd = fEnd;
-        es.gizmoActiveAxis = axis;
-        host.pushRendererOptions();
-        host.requestDraw();
-        return true; // consumed — do NOT orbit camera!
+      if (!ev.shiftKey) {
+        var center = getSelectionCenter();
+        var axis = center ? ren.pickGizmoAxis(cssX, cssY, center, es.gizmoMode) : -1;
+        if (axis >= 0) {
+          finalizeTxSession(null, "");
+          pushUndo();
+          var f0 = curFrame0();
+          var fStart = es.applyAllFrames ? 0 : f0;
+          var fEnd = es.applyAllFrames ? model.frames.length - 1 : f0;
+          var orig = [];
+          for (var f = fStart; f <= fEnd; f++) orig.push(new Float32Array(model.frames[f].verts));
+          drag.active = true;
+          drag.kind = "gizmo";
+          drag.axis = axis;
+          drag.startX = cssX;
+          drag.startY = cssY;
+          drag.moved = false;
+          drag.center = center.slice();
+          drag.metrics = ren.getAxisScreenMetrics(center, axis);
+          drag.origFrames = orig;
+          drag.fStart = fStart;
+          drag.fEnd = fEnd;
+          es.gizmoActiveAxis = axis;
+          host.pushRendererOptions();
+          host.requestDraw();
+          return true; // consumed — do NOT orbit camera!
+        }
       }
-      // Track click vs orbit drag: let viewer orbit if user drags, pick on clean click
+      // Track click vs orbit/pan drag: pick on clean click (Ctrl or Shift = additive)
       drag.active = true;
       drag.kind = "clickCandidate";
       drag.startX = cssX;
       drag.startY = cssY;
       drag.moved = false;
-      drag.additive = !!(ev.ctrlKey || ev.metaKey);
+      drag.additive = !!(ev.ctrlKey || ev.metaKey || ev.shiftKey);
       return false;
     }
 
@@ -431,8 +472,14 @@
           else if (!additive) setSelection([]);
         } else {
           var hit = ren.pickTriangle(cssX, cssY, f0, st.visibleParts);
-          if (hit && hit.partIdx >= 0) selectPart(hit.partIdx, additive);
-          else if (!additive) setSelection([]);
+          if (hit && hit.partIdx >= 0) {
+            selectPart(hit.partIdx, additive);
+          } else {
+            var isoVi = ren.pickVertex(cssX, cssY, f0, st.visibleParts);
+            var adjNow = isoVi >= 0 ? ensureAdjacency() : null;
+            if (isoVi >= 0 && (!adjNow[isoVi] || adjNow[isoVi].length === 0)) toggleVertex(isoVi, additive);
+            else if (!additive) setSelection([]);
+          }
         }
       }
       return false;
@@ -826,39 +873,36 @@
         inspHtml =
           '<section class="azmv-card">' +
             '<div class="azmv-card-head"><span class="azce-section-title">' + escHtml(T("Группа вершин", "Vertex Group")) + '</span><span class="azmv-cnt">' + es.selection.length + "</span></div>" +
-            '<div class="azce-cell-hint" style="margin-bottom:4px">' + escHtml(T("Центр: ", "Center: ") + fmtNum(c[0], 3) + ", " + fmtNum(c[1], 3) + ", " + fmtNum(c[2], 3)) + "</div>" +
+            '<div class="azce-cell-hint" id="azmeGroupCenter" style="margin-bottom:4px">' + escHtml(T("Центр: ", "Center: ") + fmtNum(c[0], 3) + ", " + fmtNum(c[1], 3) + ", " + fmtNum(c[2], 3)) + "</div>" +
             '<div class="azme-vec-label">' + escHtml(T("Сдвиг Δ (X Y Z)", "Translate Δ (X Y Z)")) + "</div>" +
             '<div class="azme-vec3">' +
               '<input type="number" step="0.005" class="azce-input is-mono" id="azmeDx" value="' + es.groupShift[0] + '">' +
               '<input type="number" step="0.005" class="azce-input is-mono" id="azmeDy" value="' + es.groupShift[1] + '">' +
               '<input type="number" step="0.005" class="azce-input is-mono" id="azmeDz" value="' + es.groupShift[2] + '">' +
             "</div>" +
-            '<button type="button" class="azce-btn azme-full-btn" id="azmeApplyMove">' + escHtml(T("Применить сдвиг", "Apply translate")) + "</button>" +
             '<div class="azme-vec-label">' + escHtml(T("Масштаб от центра (X Y Z)", "Scale from center (X Y Z)")) + "</div>" +
             '<div class="azme-vec3">' +
               '<input type="number" step="0.05" class="azce-input is-mono" id="azmeSx" value="' + es.groupScale[0] + '">' +
               '<input type="number" step="0.05" class="azce-input is-mono" id="azmeSy" value="' + es.groupScale[1] + '">' +
               '<input type="number" step="0.05" class="azce-input is-mono" id="azmeSz" value="' + es.groupScale[2] + '">' +
             "</div>" +
-            '<button type="button" class="azce-btn azme-full-btn" id="azmeApplyScale">' + escHtml(T("Применить масштаб", "Apply scale")) + "</button>" +
             '<div class="azme-vec-label">' + escHtml(T("Поворот вокруг центра (°)", "Rotate around center (°)")) + "</div>" +
             '<div class="azme-vec3">' +
               '<input type="number" step="5" class="azce-input is-mono" id="azmeRx" value="' + es.groupRot[0] + '">' +
               '<input type="number" step="5" class="azce-input is-mono" id="azmeRy" value="' + es.groupRot[1] + '">' +
               '<input type="number" step="5" class="azce-input is-mono" id="azmeRz" value="' + es.groupRot[2] + '">' +
             "</div>" +
-            '<button type="button" class="azce-btn azme-full-btn" id="azmeApplyRot">' + escHtml(T("Применить поворот", "Apply rotation")) + "</button>" +
             '<button type="button" class="azce-btn azme-full-btn" id="azmeRecalcNrm" style="margin-top:6px">' + escHtml(T("Пересчитать нормали", "Recalculate normals")) + "</button>" +
           "</section>";
       }
 
-      var canFace = es.selection.length === 3;
+      var canFace = es.selection.length >= 2;
       var topoHtml =
         '<section class="azmv-card">' +
           '<div class="azce-section-title">' + escHtml(T("Топология (все кадры)", "Topology (all frames)")) + "</div>" +
           '<div class="azme-btn-grid" style="margin-top:6px">' +
             '<button type="button" class="azce-btn" id="azmeAddVert">' + escHtml(T("+ Вершина", "+ Vertex")) + "</button>" +
-            '<button type="button" class="azce-btn" id="azmeAddFace"' + (canFace ? "" : " disabled") + ' title="' + escHtml(T("Выдели ровно 3 вершины", "Select exactly 3 vertices")) + '">' + escHtml(T("+ Грань", "+ Face")) + "</button>" +
+            '<button type="button" class="azce-btn" id="azmeAddFace"' + (canFace ? "" : " disabled") + ' title="' + escHtml(T("Выдели от 2 вершин (Ctrl/Shift+Клик)", "Select 2 or more vertices (Ctrl/Shift+Click)")) + '">' + escHtml(T("+ Грань", "+ Face")) + "</button>" +
           "</div>" +
           '<button type="button" class="azce-btn is-danger azme-full-btn" id="azmeDelVerts"' + (es.selection.length ? "" : " disabled") + ' style="margin-top:5px">' + escHtml(T("Удалить выделенные вершины", "Delete selected vertices")) + "</button>" +
         "</section>";
@@ -892,20 +936,42 @@
       var cAll = container.querySelector("#azmeChkAllF");
       if (cAll) cAll.addEventListener("change", function () { es.applyAllFrames = !!cAll.checked; });
 
-      // Single vertex editing + UV canvas
+      // Single vertex editing + UV canvas (live auto-apply)
       if (es.selection.length === 1) {
         var sv = es.selection[0];
         var vOff = sv * 8;
-        function bindScalar(id, applyFn) {
+        var drawUvFn = null;
+        function ensureSingleTx() {
+          var fNow = curFrame0();
+          var key = "single:" + sv;
+          if (!txSession || txSession.kind !== "single" || txSession.selKey !== key || txSession.frame0 !== fNow) {
+            finalizeTxSession(null, "");
+            pushUndo();
+            txSession = { kind: "single", selKey: key, frame0: fNow };
+          }
+        }
+        function bindScalar(id, applyFn, redrawUv) {
           var el = container.querySelector(id);
           if (!el) return;
-          el.addEventListener("change", function () {
+          el.addEventListener("input", function () {
             var val = parseFloat(el.value);
             if (!isFinite(val)) return;
-            pushUndo();
+            ensureSingleTx();
             applyFn(val);
-            codec.recomputeModelBounds(model);
-            markModelDirty(false);
+            if (redrawUv && drawUvFn) drawUvFn();
+            var ren = host.getRenderer();
+            if (ren) ren.invalidateGeometry(false);
+            es.dirtyModel = true;
+            if (typeof host.onDirtySilent === "function") host.onDirtySilent();
+            host.pushRendererOptions();
+            host.requestDraw();
+          });
+          el.addEventListener("change", function () {
+            if (txSession && txSession.kind === "single") {
+              codec.recomputeModelBounds(model);
+              txSession = null;
+              if (typeof host.onDirtySilent === "function") host.onDirtySilent();
+            }
           });
         }
         bindScalar("#azmeVx", function (v) { model.frames[curFrame0()].verts[vOff] = es.snapEnabled ? Math.round(v / es.snapStep) * es.snapStep : v; });
@@ -914,8 +980,8 @@
         bindScalar("#azmeNx", function (v) { model.frames[curFrame0()].verts[vOff + 3] = v; });
         bindScalar("#azmeNy", function (v) { model.frames[curFrame0()].verts[vOff + 4] = v; });
         bindScalar("#azmeNz", function (v) { model.frames[curFrame0()].verts[vOff + 5] = v; });
-        bindScalar("#azmeVu", function (v) { for (var f = 0; f < model.frames.length; f++) model.frames[f].verts[vOff + 6] = v; });
-        bindScalar("#azmeVv", function (v) { for (var f = 0; f < model.frames.length; f++) model.frames[f].verts[vOff + 7] = v; });
+        bindScalar("#azmeVu", function (v) { for (var f = 0; f < model.frames.length; f++) model.frames[f].verts[vOff + 6] = v; }, true);
+        bindScalar("#azmeVv", function (v) { for (var f = 0; f < model.frames.length; f++) model.frames[f].verts[vOff + 7] = v; }, true);
 
         var uvC = container.querySelector("#azmeUvCanvas");
         if (uvC) {
@@ -936,6 +1002,7 @@
             c2.beginPath(); c2.arc(px, py, 4, 0, Math.PI * 2); c2.fill();
             c2.strokeStyle = "#000"; c2.lineWidth = 1; c2.stroke();
           };
+          drawUvFn = drawUv;
           drawUv();
           var uvDrag = false;
           var setUvFromEv = function (ev) {
@@ -954,6 +1021,7 @@
             es.dirtyModel = true; host.requestDraw();
           };
           uvC.addEventListener("pointerdown", function (ev) {
+            finalizeTxSession(null, "");
             pushUndo(); uvDrag = true; uvC.setPointerCapture(ev.pointerId); setUvFromEv(ev);
           });
           uvC.addEventListener("pointermove", function (ev) { if (uvDrag) setUvFromEv(ev); });
@@ -963,6 +1031,7 @@
         var flBtns = container.querySelectorAll("[data-eflip]");
         for (var fb = 0; fb < flBtns.length; fb++) {
           flBtns[fb].addEventListener("click", function () {
+            finalizeTxSession(null, "");
             pushUndo();
             codec.flipTriangle(model, parseInt(this.getAttribute("data-eflip"), 10));
             markModelDirty(false);
@@ -970,34 +1039,91 @@
         }
       } else if (es.selection.length > 1) {
         function val(id, def) { var el = container.querySelector(id); var n = el ? parseFloat(el.value) : def; return isFinite(n) ? n : def; }
-        var bMv = container.querySelector("#azmeApplyMove");
-        if (bMv) bMv.addEventListener("click", function () {
+        function ensureGroupTx(kind) {
+          var fNow = curFrame0();
+          var selKey = es.selection.join(",");
+          if (!txSession || txSession.kind !== kind || txSession.selKey !== selKey || txSession.frame0 !== fNow || txSession.allFrames !== es.applyAllFrames) {
+            finalizeTxSession(container, kind);
+            pushUndo();
+            var fStart = es.applyAllFrames ? 0 : fNow;
+            var fEnd = es.applyAllFrames ? model.frames.length - 1 : fNow;
+            var base = [];
+            for (var bf = fStart; bf <= fEnd; bf++) base.push(new Float32Array(model.frames[bf].verts));
+            txSession = {
+              kind: kind,
+              selKey: selKey,
+              frame0: fNow,
+              allFrames: es.applyAllFrames,
+              fStart: fStart,
+              fEnd: fEnd,
+              baseFrames: base
+            };
+          }
+          for (var rf = txSession.fStart; rf <= txSession.fEnd; rf++) {
+            model.frames[rf].verts.set(txSession.baseFrames[rf - txSession.fStart]);
+          }
+        }
+        function refreshGroupLive() {
+          var gcEl = container.querySelector("#azmeGroupCenter");
+          if (gcEl && model.frames[curFrame0()]) {
+            var cc = codec.computeSelectionCenter(model.frames[curFrame0()].verts, es.selection);
+            gcEl.textContent = T("Центр: ", "Center: ") + fmtNum(cc[0], 3) + ", " + fmtNum(cc[1], 3) + ", " + fmtNum(cc[2], 3);
+          }
+          var ren = host.getRenderer();
+          if (ren) ren.invalidateGeometry(false);
+          es.dirtyModel = true;
+          if (typeof host.onDirtySilent === "function") host.onDirtySilent();
+          host.pushRendererOptions();
+          host.requestDraw();
+        }
+        function applyLiveMove() {
+          ensureGroupTx("move");
           var dx = val("#azmeDx", 0), dy = val("#azmeDy", 0), dz = val("#azmeDz", 0);
-          if (!dx && !dy && !dz) return;
-          pushUndo();
-          codec.translateVertices(model, curFrame0(), es.selection, dx, dy, dz, es.applyAllFrames, es.snapEnabled ? es.snapStep : 0);
-          es.groupShift = [0, 0, 0];
-          markModelDirty(false);
-        });
-        var bSc = container.querySelector("#azmeApplyScale");
-        if (bSc) bSc.addEventListener("click", function () {
-          var sx = val("#azmeSx", 1), sy = val("#azmeSy", 1), sz = val("#azmeSz", 1);
-          pushUndo();
-          codec.scaleVertices(model, curFrame0(), es.selection, sx, sy, sz, es.applyAllFrames);
-          es.groupScale = [1, 1, 1];
-          markModelDirty(false);
-        });
-        var bRt = container.querySelector("#azmeApplyRot");
-        if (bRt) bRt.addEventListener("click", function () {
+          es.groupShift = [dx, dy, dz];
+          if (dx || dy || dz) {
+            codec.translateVertices(model, txSession.frame0, es.selection, dx, dy, dz, txSession.allFrames, es.snapEnabled ? es.snapStep : 0);
+          }
+          refreshGroupLive();
+        }
+        function applyLiveScale() {
+          ensureGroupTx("scale");
+          var rawX = val("#azmeSx", 1), rawY = val("#azmeSy", 1), rawZ = val("#azmeSz", 1);
+          var sx = Math.abs(rawX) < 1e-4 ? 1 : rawX;
+          var sy = Math.abs(rawY) < 1e-4 ? 1 : rawY;
+          var sz = Math.abs(rawZ) < 1e-4 ? 1 : rawZ;
+          es.groupScale = [rawX, rawY, rawZ];
+          if (sx !== 1 || sy !== 1 || sz !== 1) {
+            codec.scaleVertices(model, txSession.frame0, es.selection, sx, sy, sz, txSession.allFrames);
+          }
+          refreshGroupLive();
+        }
+        function applyLiveRot() {
+          ensureGroupTx("rotate");
           var rx = val("#azmeRx", 0), ry = val("#azmeRy", 0), rz = val("#azmeRz", 0);
-          if (!rx && !ry && !rz) return;
-          pushUndo();
-          codec.rotateVertices(model, curFrame0(), es.selection, rx, ry, rz, es.applyAllFrames);
-          es.groupRot = [0, 0, 0];
-          markModelDirty(false);
-        });
+          es.groupRot = [rx, ry, rz];
+          if (rx || ry || rz) {
+            codec.rotateVertices(model, txSession.frame0, es.selection, rx, ry, rz, txSession.allFrames);
+          }
+          refreshGroupLive();
+        }
+        function bindGroupRow(ids, fn) {
+          for (var k = 0; k < ids.length; k++) {
+            var inp = container.querySelector(ids[k]);
+            if (!inp) continue;
+            inp.addEventListener("input", fn);
+            inp.addEventListener("change", function () {
+              codec.recomputeModelBounds(model);
+              if (typeof host.onDirtySilent === "function") host.onDirtySilent();
+            });
+          }
+        }
+        bindGroupRow(["#azmeDx", "#azmeDy", "#azmeDz"], applyLiveMove);
+        bindGroupRow(["#azmeSx", "#azmeSy", "#azmeSz"], applyLiveScale);
+        bindGroupRow(["#azmeRx", "#azmeRy", "#azmeRz"], applyLiveRot);
+
         var bNrm = container.querySelector("#azmeRecalcNrm");
         if (bNrm) bNrm.addEventListener("click", function () {
+          finalizeTxSession(container, "");
           pushUndo();
           codec.recalculateNormals(model, curFrame0(), es.selection, es.applyAllFrames);
           markModelDirty(false);
@@ -1007,6 +1133,7 @@
       // Topology actions
       var bAddV = container.querySelector("#azmeAddVert");
       if (bAddV) bAddV.addEventListener("click", function () {
+        finalizeTxSession(null, "");
         pushUndo();
         var nv = codec.addVertexAtSelection(model, es.selection);
         if (nv >= 0) {
@@ -1017,13 +1144,27 @@
       });
       var bAddF = container.querySelector("#azmeAddFace");
       if (bAddF) bAddF.addEventListener("click", function () {
-        if (es.selection.length !== 3) return;
+        if (es.selection.length < 2) return;
+        finalizeTxSession(null, "");
         pushUndo();
-        if (codec.addFaceFromSelection(model, es.selection)) markModelDirty(true);
+        var res = codec.addFaceFromSelection(model, es.selection, curFrame0());
+        if (res && res.added > 0) {
+          markModelDirty(true);
+          host.notify(T("+ Грань", "+ Face"), T("Добавлено граней: ", "Added faces: ") + res.added, "ok");
+        } else {
+          popUnusedUndo();
+          var msg = (res && res.reason === "exists")
+            ? T("Такая грань уже существует", "That face already exists")
+            : (res && res.reason === "colocated")
+              ? T("Выбранные вершины совпадают по координатам", "Selected vertices share the same position")
+              : T("Не удалось построить грань из выделенных вершин", "Could not build a face from selected vertices");
+          host.notify(T("+ Грань", "+ Face"), msg, "warn");
+        }
       });
       var bDelV = container.querySelector("#azmeDelVerts");
       if (bDelV) bDelV.addEventListener("click", function () {
         if (!es.selection.length) return;
+        finalizeTxSession(null, "");
         pushUndo();
         if (codec.deleteVertices(model, es.selection)) {
           es.selection = [];
@@ -1220,6 +1361,9 @@
       setSelection: setSelection,
       selectPart: selectPart,
       pushUndo: pushUndo,
+      popUnusedUndo: popUnusedUndo,
+      markAnimDirty: markAnimDirty,
+      finalizeTx: function () { finalizeTxSession(null, ""); },
       undo: undo,
       redo: redo,
       canUndo: function () { return es.undo.length > 0; },

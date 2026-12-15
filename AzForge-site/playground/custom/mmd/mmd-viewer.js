@@ -574,6 +574,15 @@
         var lastTickMs = 0;
         var dirtyRender = true;
         var texLoadToken = 0;
+        var TL_PAD_X = 10;
+        var TL_BAR_TOP = 16;
+        var TL_BAR_BOT_PAD = 7;
+        var tlUi = {
+          ctrlHeld: false,
+          hoverClip: -1,
+          hoverHandle: "",
+          drag: null
+        };
 
         var editCtrl = (editMod && model) ? editMod.createController({
           model: model,
@@ -583,6 +592,10 @@
           pushRendererOptions: function () { pushRendererOptions(); },
           requestDraw: function () { requestDraw(); },
           notify: function (t, m, k) { if (ctx.notify) ctx.notify(t, m, k); },
+          onDirtySilent: function () {
+            syncDirtyFlags();
+            updateHeaderStats();
+          },
           onSelectionChanged: function () {
             pushRendererOptions();
             renderEditPanels();
@@ -829,47 +842,110 @@
           drawTimeline();
         }
 
+        function getTimelineGeom() {
+          if (!tlCanvas || !model || model.numFrames <= 1) return null;
+          var rect = tlCanvas.getBoundingClientRect();
+          if (rect.width <= 1 || rect.height <= 1) return null;
+          var cw = rect.width;
+          var ch = rect.height;
+          var usable = Math.max(1, cw - TL_PAD_X * 2);
+          var maxF = Math.max(1, model.numFrames);
+          var denom = Math.max(1, maxF - 1);
+          var barY = TL_BAR_TOP;
+          var barH = Math.max(14, ch - TL_BAR_TOP - TL_BAR_BOT_PAD);
+          return {
+            rect: rect,
+            cw: cw,
+            ch: ch,
+            usable: usable,
+            maxF: maxF,
+            denom: denom,
+            barY: barY,
+            barH: barH,
+            fx: function (frame1) { return TL_PAD_X + ((frame1 - 1) / denom) * usable; },
+            xToFrame: function (lx, snap) {
+              var norm = Math.max(0, Math.min(1, (lx - TL_PAD_X) / usable));
+              var f = 1 + norm * Math.max(0, maxF - 1);
+              return snap ? Math.round(f) : f;
+            }
+          };
+        }
+
+        function getClipBarRect(c, geom) {
+          var lo = clampFrame1(Math.min(c.rangeStart, c.rangeEnd));
+          var hi = clampFrame1(Math.max(c.rangeStart, c.rangeEnd));
+          var x0 = geom.fx(lo);
+          var x1 = Math.max(x0 + 4, geom.fx(hi));
+          return { lo: lo, hi: hi, x0: x0, x1: x1, y: geom.barY, h: geom.barH, cy: geom.barY + geom.barH * 0.5 };
+        }
+
+        function hitTestTimelineClips(lx, ly, geom) {
+          var curClip = currentClipObj();
+          var activeHit = false;
+          var activeHandle = "";
+          if (curClip) {
+            var ar = getClipBarRect(curClip, geom);
+            if (ly >= ar.y - 4 && ly <= ar.y + ar.h + 4) {
+              var dl = Math.abs(lx - ar.x0);
+              var dr = Math.abs(lx - ar.x1);
+              var hitR = 8;
+              if (dl <= hitR && dl <= dr) activeHandle = "left";
+              else if (dr <= hitR) activeHandle = "right";
+              else if (lx >= ar.x0 && lx <= ar.x1) activeHandle = "move";
+            }
+            if (ly >= ar.y - 1 && ly <= ar.y + ar.h + 2 && lx >= ar.x0 - 2 && lx <= ar.x1 + 2) {
+              activeHit = true;
+            }
+          }
+          var hoveredClips = [];
+          var bestInactive = -1;
+          var bestInactiveW = Infinity;
+          for (var ci = 0; ci < st.clips.length; ci++) {
+            var c = st.clips[ci];
+            if (!c.hasRange) continue;
+            var r = getClipBarRect(c, geom);
+            if (lx >= r.x0 - 1 && lx <= r.x1 + 1) {
+              hoveredClips.push(ci);
+              if (ly >= geom.barY && ci !== st.activeClip) {
+                var bw = r.x1 - r.x0;
+                if (bw < bestInactiveW) {
+                  bestInactiveW = bw;
+                  bestInactive = ci;
+                }
+              }
+            }
+          }
+          return {
+            activeHit: activeHit,
+            activeHandle: activeHandle,
+            hoveredClips: hoveredClips,
+            bestInactive: bestInactive
+          };
+        }
+
         function drawTimeline() {
           if (!tlCanvas || !tlCtx || !model || model.numFrames <= 1) return;
-          var rect = tlCanvas.getBoundingClientRect();
-          if (rect.width <= 1 || rect.height <= 1) return;
+          var geom = getTimelineGeom();
+          if (!geom) return;
           var dpr = Math.min(win.devicePixelRatio || 1, 2);
-          var w = Math.max(1, Math.round(rect.width * dpr));
-          var h = Math.max(1, Math.round(rect.height * dpr));
+          var w = Math.max(1, Math.round(geom.cw * dpr));
+          var h = Math.max(1, Math.round(geom.ch * dpr));
           if (tlCanvas.width !== w || tlCanvas.height !== h) { tlCanvas.width = w; tlCanvas.height = h; }
           var ctx2 = tlCtx;
           ctx2.save();
           ctx2.scale(dpr, dpr);
-          var cw = rect.width || 1, ch = rect.height || 1;
+          var cw = geom.cw, ch = geom.ch;
           var light = isLightTheme();
 
           ctx2.fillStyle = light ? "#e6ecf5" : "rgba(7, 11, 22, 0.92)";
           ctx2.fillRect(0, 0, cw, ch);
 
-          var padX = 10;
-          var usable = Math.max(1, cw - padX * 2);
-          var maxF = Math.max(1, model.numFrames);
-          var denom = Math.max(1, maxF - 1);
-          function fx(frame1) { return padX + ((frame1 - 1) / denom) * usable; }
+          var padX = TL_PAD_X;
+          var usable = geom.usable;
+          var maxF = geom.maxF;
+          var fx = geom.fx;
 
-          for (var ci = 0; ci < st.clips.length; ci++) {
-            var c = st.clips[ci];
-            if (!c.hasRange) continue;
-            var lo = clampFrame1(Math.min(c.rangeStart, c.rangeEnd));
-            var hi = clampFrame1(Math.max(c.rangeStart, c.rangeEnd));
-            var x0 = fx(lo), x1 = Math.max(x0 + 2, fx(hi));
-            if (ci === st.activeClip) {
-              ctx2.fillStyle = light ? "rgba(2, 132, 199, 0.24)" : "rgba(56, 189, 248, 0.24)";
-              ctx2.fillRect(x0, 14, x1 - x0, ch - 18);
-              ctx2.strokeStyle = light ? "#0284c7" : "#38bdf8";
-              ctx2.lineWidth = 1.25;
-              ctx2.strokeRect(x0 + 0.5, 14.5, Math.max(1, x1 - x0 - 1), Math.max(1, ch - 19));
-            } else {
-              ctx2.fillStyle = light ? "rgba(100, 116, 139, 0.14)" : "rgba(148, 163, 184, 0.12)";
-              ctx2.fillRect(x0, 18, x1 - x0, ch - 24);
-            }
-          }
-
+          // Top ruler ticks & frame numbers
           var majorStep = maxF <= 20 ? 5 : (maxF <= 60 ? 10 : (maxF <= 220 ? 20 : 50));
           var minorStep = majorStep >= 20 ? 5 : 1;
           ctx2.font = "9.5px 'JetBrains Mono', monospace";
@@ -884,8 +960,8 @@
               : (light ? "rgba(100, 116, 139, 0.22)" : "rgba(148, 163, 184, 0.16)");
             ctx2.lineWidth = 1;
             ctx2.beginPath();
-            ctx2.moveTo(tx + 0.5, isMaj ? 11 : 15);
-            ctx2.lineTo(tx + 0.5, isMaj ? 21 : 19);
+            ctx2.moveTo(tx + 0.5, isMaj ? 10 : 13);
+            ctx2.lineTo(tx + 0.5, geom.barY);
             ctx2.stroke();
             if (isMaj && (f === 1 || f === maxF || (tx > padX + 18 && tx < cw - padX - 18))) {
               ctx2.fillStyle = light ? "#475569" : "#94a3b8";
@@ -893,24 +969,122 @@
             }
           }
 
+          var curClip = currentClipObj();
+          var rangeEditing = !!(tlUi.drag && tlUi.drag.kind === "range");
+          var showHandles = !!(editCtrl && editCtrl.editable && curClip && (tlUi.ctrlHeld || rangeEditing));
+
+          // Collect clip bar rects
+          var barItems = [];
+          var activeBar = null;
+          var hoverBar = null;
+          for (var ci = 0; ci < st.clips.length; ci++) {
+            var c = st.clips[ci];
+            if (!c.hasRange) continue;
+            var br = getClipBarRect(c, geom);
+            var item = { ci: ci, c: c, r: br };
+            barItems.push(item);
+            if (ci === st.activeClip) activeBar = item;
+            else if (ci === tlUi.hoverClip) hoverBar = item;
+          }
+
+          // Draw inactive clip bars first
+          for (var bi0 = 0; bi0 < barItems.length; bi0++) {
+            var it0 = barItems[bi0];
+            if (it0.ci === st.activeClip) continue;
+            var r0 = it0.r;
+            var isHov = (it0.ci === tlUi.hoverClip);
+            ctx2.fillStyle = isHov
+              ? (light ? "rgba(2, 132, 199, 0.15)" : "rgba(56, 189, 248, 0.16)")
+              : (light ? "rgba(100, 116, 139, 0.14)" : "rgba(148, 163, 184, 0.12)");
+            ctx2.fillRect(r0.x0, r0.y, r0.x1 - r0.x0, r0.h);
+            ctx2.strokeStyle = isHov
+              ? (light ? "rgba(2, 132, 199, 0.58)" : "rgba(56, 189, 248, 0.55)")
+              : (light ? "rgba(100, 116, 139, 0.28)" : "rgba(148, 163, 184, 0.24)");
+            ctx2.lineWidth = 1;
+            ctx2.strokeRect(r0.x0 + 0.5, r0.y + 0.5, Math.max(1, r0.x1 - r0.x0 - 1), Math.max(1, r0.h - 1));
+          }
+
+          // Draw active clip bar on top
+          if (activeBar) {
+            var ar = activeBar.r;
+            ctx2.fillStyle = showHandles
+              ? (light ? "rgba(2, 132, 199, 0.30)" : "rgba(56, 189, 248, 0.30)")
+              : (light ? "rgba(2, 132, 199, 0.24)" : "rgba(56, 189, 248, 0.24)");
+            ctx2.fillRect(ar.x0, ar.y, ar.x1 - ar.x0, ar.h);
+            ctx2.strokeStyle = showHandles
+              ? (light ? "#0369a1" : "#7dd3fc")
+              : (light ? "#0284c7" : "#38bdf8");
+            ctx2.lineWidth = showHandles ? 1.6 : 1.25;
+            ctx2.strokeRect(ar.x0 + 0.5, ar.y + 0.5, Math.max(1, ar.x1 - ar.x0 - 1), Math.max(1, ar.h - 1));
+          }
+
+          // Draw animation names inside bars (priority: active -> hovered -> left-to-right, no overlapping text)
+          var labelSpans = [];
+          function drawBarLabel(it, isAct, isHov) {
+            if (!it || !it.c || !it.c.name) return;
+            var r = it.r;
+            var inset = (isAct && showHandles) ? 8 : 3;
+            var avail = (r.x1 - inset) - (r.x0 + inset);
+            if (avail < 12) return;
+            for (var si = 0; si < labelSpans.length; si++) {
+              var sp = labelSpans[si];
+              if (Math.min(r.x1, sp[1]) - Math.max(r.x0, sp[0]) > 4) return;
+            }
+            ctx2.save();
+            ctx2.beginPath();
+            ctx2.rect(r.x0 + inset, r.y, avail, r.h);
+            ctx2.clip();
+            ctx2.font = (isAct ? "600 10px" : "500 9.5px") + " 'JetBrains Mono', sans-serif";
+            ctx2.textBaseline = "middle";
+            ctx2.fillStyle = isAct
+              ? (light ? "#075985" : "#e0f2fe")
+              : (isHov
+                  ? (light ? "#0369a1" : "#bae6fd")
+                  : (light ? "rgba(51, 65, 85, 0.86)" : "rgba(203, 213, 225, 0.82)"));
+            var txt = it.c.name;
+            var tw = ctx2.measureText(txt).width;
+            if (tw <= avail) {
+              ctx2.textAlign = "center";
+              ctx2.fillText(txt, (r.x0 + r.x1) * 0.5, r.cy + 0.5);
+            } else {
+              var ell = "…";
+              var cut = txt;
+              while (cut.length > 1 && ctx2.measureText(cut + ell).width > avail) {
+                cut = cut.slice(0, -1);
+              }
+              ctx2.textAlign = "left";
+              ctx2.fillText(cut.length ? (cut + ell) : ell, r.x0 + inset, r.cy + 0.5);
+            }
+            ctx2.restore();
+            labelSpans.push([r.x0, r.x1]);
+          }
+
+          if (activeBar) drawBarLabel(activeBar, true, false);
+          if (hoverBar) drawBarLabel(hoverBar, false, true);
+          for (var bi1 = 0; bi1 < barItems.length; bi1++) {
+            var it1 = barItems[bi1];
+            if (it1 === activeBar || it1 === hoverBar) continue;
+            drawBarLabel(it1, false, false);
+          }
+
           if (st.animBBox && st.animBBox.frameBoxes && st.animBBox.frameBoxes.length) {
             ctx2.fillStyle = light ? "#7c3aed" : "#a78bfa";
             for (var bi = 0; bi < st.animBBox.frameBoxes.length; bi++) {
               var bx = fx(clampFrame1(st.animBBox.frameBoxes[bi].frame));
-              ctx2.fillRect(bx - 1.5, ch - 6, 3, 5);
+              ctx2.fillRect(bx - 1.5, ch - 5, 3, 4);
             }
           }
 
-          var sClips = currentClipObj() ? [currentClipObj()] : st.clips;
+          var sClips = curClip ? [curClip] : st.clips;
           ctx2.fillStyle = "#f59e0b";
           for (var sci = 0; sci < sClips.length; sci++) {
             var sc = sClips[sci];
             for (var fsi = 0; fsi < sc.frameSounds.length; fsi++) {
               var sx = fx(clampFrame1(sc.frameSounds[fsi].frame));
-              var sy = ch - 11;
+              var sy = ch - 5;
               ctx2.beginPath();
-              ctx2.moveTo(sx, sy - 4); ctx2.lineTo(sx + 4, sy);
-              ctx2.lineTo(sx, sy + 4); ctx2.lineTo(sx - 4, sy);
+              ctx2.moveTo(sx, sy - 3.5); ctx2.lineTo(sx + 3.5, sy);
+              ctx2.lineTo(sx, sy + 3.5); ctx2.lineTo(sx - 3.5, sy);
               ctx2.closePath(); ctx2.fill();
             }
           }
@@ -920,9 +1094,9 @@
             var ox0 = fx(clampFrame1(curI - st.onionRange));
             var ox1 = fx(clampFrame1(curI + st.onionRange));
             ctx2.fillStyle = "rgba(56, 189, 248, 0.16)";
-            ctx2.fillRect(ox0, 14, fx(curI) - ox0, ch - 16);
+            ctx2.fillRect(ox0, geom.barY, fx(curI) - ox0, geom.barH);
             ctx2.fillStyle = "rgba(251, 191, 36, 0.16)";
-            ctx2.fillRect(fx(curI), 14, ox1 - fx(curI), ch - 16);
+            ctx2.fillRect(fx(curI), geom.barY, ox1 - fx(curI), geom.barH);
           }
 
           var px = fx(clampFrame1(st.frameFloat));
@@ -931,6 +1105,28 @@
           ctx2.beginPath(); ctx2.moveTo(px, 11); ctx2.lineTo(px, ch); ctx2.stroke();
           ctx2.fillStyle = light ? "#0369a1" : "#38bdf8";
           ctx2.beginPath(); ctx2.moveTo(px - 4.5, 11); ctx2.lineTo(px + 4.5, 11); ctx2.lineTo(px, 17); ctx2.closePath(); ctx2.fill();
+
+          // Ctrl $range resize handles (left & right dots on active clip bar)
+          if (showHandles && activeBar) {
+            var hr = activeBar.r;
+            var activeMode = rangeEditing ? tlUi.drag.mode : tlUi.hoverHandle;
+            var dots = [
+              { x: hr.x0, y: hr.cy, hot: activeMode === "left" },
+              { x: hr.x1, y: hr.cy, hot: activeMode === "right" }
+            ];
+            for (var di = 0; di < dots.length; di++) {
+              var dt0 = dots[di];
+              var rad = dt0.hot ? 5.5 : 4.5;
+              ctx2.beginPath();
+              ctx2.arc(dt0.x, dt0.y, rad, 0, Math.PI * 2);
+              ctx2.fillStyle = dt0.hot ? "#38bdf8" : "#f8fafc";
+              ctx2.fill();
+              ctx2.lineWidth = 1.8;
+              ctx2.strokeStyle = light ? "#0369a1" : "#0284c7";
+              ctx2.stroke();
+            }
+          }
+
           ctx2.restore();
         }
 
@@ -1039,6 +1235,7 @@
         }
 
         function setFrame(f1, stopPlay) {
+          if (editCtrl && editCtrl.finalizeTx) editCtrl.finalizeTx();
           if (stopPlay) {
             st.playing = false;
             stopAllSfx();
@@ -1052,6 +1249,7 @@
         }
 
         function setWorkMode(nextMode) {
+          if (editCtrl && editCtrl.finalizeTx) editCtrl.finalizeTx();
           if (!editCtrl || !editCtrl.editable) nextMode = "anim";
           st.workMode = nextMode === "model" ? "model" : "anim";
           if (st.workMode === "model") {
@@ -1572,7 +1770,6 @@
                     '<button type="button" class="azce-btn azav-tbtn" id="azmvBtnStop" title="' + escHtml(T("Стоп", "Stop")) + '">' + mvIcon("stop", 12) + "</button>" +
                     '<button type="button" class="azce-btn azav-tbtn" id="azmvBtnNext" title="' + escHtml(T("Следующий кадр (→)", "Next frame (→)")) + '">' + mvIcon("next", 13) + "</button>" +
                     '<button type="button" class="azce-btn' + (st.repeat ? " is-primary" : "") + '" id="azmvBtnLoop">↻ Loop</button>' +
-                    '<button type="button" class="azce-btn' + (st.lerp ? " is-primary" : "") + '" id="azmvBtnLerp">Lerp</button>' +
                     '<button type="button" class="azce-btn azav-tbtn' + (st.sfxEnabled ? " is-primary" : "") + '" id="azmvBtnSfx" title="' + escHtml(T("Звуки анимации", "Animation SFX")) + '">' + mvIcon(st.sfxEnabled ? "sfx" : "sfxOff", 14) + "</button>" +
                     (isMmd ? '<button type="button" class="azce-btn" id="azmvTlAddFrame" title="' + escHtml(T("Вставить копию текущего кадра", "Duplicate current frame")) + '">+ ' + escHtml(T("Кадр", "Frame")) + "</button>" : "") +
                   "</div>" +
@@ -2027,26 +2224,157 @@
           tlCtx = tlCanvas ? tlCanvas.getContext("2d") : null;
           var tlTip = root.querySelector("#azmvTlTip");
           if (tlCanvas) {
-            var scrubbing = false;
-            function clientToFrame(clientX, snap) {
-              var rect = tlCanvas.getBoundingClientRect();
-              var padX = 10;
-              var usable = Math.max(1, rect.width - padX * 2);
-              var norm = Math.max(0, Math.min(1, (clientX - rect.left - padX) / usable));
-              var f = 1 + norm * Math.max(0, model.numFrames - 1);
-              return snap ? Math.round(f) : f;
-            }
             tlCanvas.addEventListener("pointerdown", function (ev) {
               if (ev.button !== 0) return;
-              scrubbing = true;
+              var geom = getTimelineGeom();
+              if (!geom) return;
+              var lx = ev.clientX - geom.rect.left;
+              var ly = ev.clientY - geom.rect.top;
+              tlUi.ctrlHeld = !!(ev.ctrlKey || ev.metaKey);
+              var ht = hitTestTimelineClips(lx, ly, geom);
+
+              // Ctrl+LMB: move or stretch active clip $range via left/right dots or interior
+              if (tlUi.ctrlHeld && editCtrl && editCtrl.editable) {
+                var targetMode = ht.activeHandle;
+                if (!targetMode && ht.bestInactive >= 0) {
+                  selectClip(ht.bestInactive, false);
+                  var ht2 = hitTestTimelineClips(lx, ly, geom);
+                  targetMode = ht2.activeHandle || "move";
+                }
+                var cEdit = currentClipObj();
+                if (targetMode && cEdit) {
+                  ev.preventDefault();
+                  st.playing = false;
+                  stopAllSfx();
+                  syncPlayButton();
+                  editCtrl.pushUndo();
+                  var origLo = clampFrame1(Math.min(cEdit.rangeStart, cEdit.rangeEnd));
+                  var origHi = clampFrame1(Math.max(cEdit.rangeStart, cEdit.rangeEnd));
+                  tlUi.drag = {
+                    kind: "range",
+                    mode: targetMode,
+                    clipIdx: st.activeClip,
+                    origStart: cEdit.rangeStart,
+                    origEnd: cEdit.rangeEnd,
+                    origLo: origLo,
+                    origHi: origHi,
+                    origStartFrame: cEdit.startframe,
+                    origFrameFloat: st.frameFloat,
+                    isRev: cEdit.rangeEnd < cEdit.rangeStart,
+                    startFrame: geom.xToFrame(lx, true),
+                    changed: false
+                  };
+                  tlUi.hoverHandle = targetMode;
+                  tlCanvas.setPointerCapture(ev.pointerId);
+                  tlCanvas.style.cursor = targetMode === "move" ? "grabbing" : "ew-resize";
+                  drawTimeline();
+                  return;
+                }
+              }
+
+              // Clicking an inactive animation bar selects & plays it immediately
+              if (!ht.activeHit && ht.bestInactive >= 0) {
+                selectClip(ht.bestInactive, true);
+                return;
+              }
+
+              // Clicking inside active clip blue background (or ruler / gap) scrubs frames
+              tlUi.drag = { kind: "scrub" };
               tlCanvas.setPointerCapture(ev.pointerId);
-              setFrame(clientToFrame(ev.clientX, !ev.shiftKey), true);
+              setFrame(geom.xToFrame(lx, !ev.shiftKey), true);
             });
+
             tlCanvas.addEventListener("pointermove", function (ev) {
-              var fHover = clientToFrame(ev.clientX, true);
-              if (scrubbing) setFrame(clientToFrame(ev.clientX, !ev.shiftKey), true);
+              var geom = getTimelineGeom();
+              if (!geom) return;
+              var lx = ev.clientX - geom.rect.left;
+              var ly = ev.clientY - geom.rect.top;
+              var prevCtrl = tlUi.ctrlHeld;
+              tlUi.ctrlHeld = !!(ev.ctrlKey || ev.metaKey);
+
+              if (tlUi.drag && tlUi.drag.kind === "range") {
+                var d = tlUi.drag;
+                var c = st.clips[d.clipIdx];
+                if (!c) return;
+                var curF = geom.xToFrame(lx, true);
+                if (d.mode === "move") {
+                  var delta = Math.max(1 - d.origLo, Math.min(model.numFrames - d.origHi, curF - d.startFrame));
+                  var nLo = d.origLo + delta;
+                  var nHi = d.origHi + delta;
+                  if (d.isRev) { c.rangeStart = nHi; c.rangeEnd = nLo; }
+                  else { c.rangeStart = nLo; c.rangeEnd = nHi; }
+                  if (d.origStartFrame != null) {
+                    c.startframe = Math.max(nLo, Math.min(nHi, d.origStartFrame + delta));
+                  }
+                  if (d.origFrameFloat >= d.origLo && d.origFrameFloat <= d.origHi) {
+                    st.frameFloat = clampFrame1(d.origFrameFloat + delta);
+                  }
+                } else if (d.mode === "left") {
+                  var nLo2 = Math.max(1, Math.min(d.origHi, curF));
+                  if (d.isRev) c.rangeEnd = nLo2;
+                  else c.rangeStart = nLo2;
+                  if (c.startframe != null && c.startframe < nLo2) c.startframe = nLo2;
+                  st.frameFloat = nLo2;
+                } else if (d.mode === "right") {
+                  var nHi2 = Math.max(d.origLo, Math.min(model.numFrames, curF));
+                  if (d.isRev) c.rangeStart = nHi2;
+                  else c.rangeEnd = nHi2;
+                  if (c.startframe != null && c.startframe > nHi2) c.startframe = nHi2;
+                  st.frameFloat = nHi2;
+                }
+                c.hasRange = true;
+                c.reverse = c.rangeEnd < c.rangeStart;
+                if (c.rangeStart !== d.origStart || c.rangeEnd !== d.origEnd) d.changed = true;
+                if (tlTip) {
+                  var lenF = Math.abs(c.rangeEnd - c.rangeStart) + 1;
+                  tlTip.textContent = c.name + " [" + c.rangeStart + ".." + c.rangeEnd + "] (" + lenF + " " + T("к.", "fr.") + ")";
+                  tlTip.style.left = Math.max(36, Math.min(geom.cw - 36, lx)) + "px";
+                  tlTip.classList.remove("hidden");
+                }
+                tlCanvas.style.cursor = d.mode === "move" ? "grabbing" : "ew-resize";
+                updateDynamicReadouts();
+                requestDraw();
+                return;
+              }
+
+              var fHover = geom.xToFrame(lx, true);
+              if (tlUi.drag && tlUi.drag.kind === "scrub") {
+                setFrame(geom.xToFrame(lx, !ev.shiftKey), true);
+              }
+
+              var ht = hitTestTimelineClips(lx, ly, geom);
+              var prevHovClip = tlUi.hoverClip;
+              var prevHovHdl = tlUi.hoverHandle;
+              tlUi.hoverClip = (!tlUi.drag && !tlUi.ctrlHeld && !ht.activeHit) ? ht.bestInactive : -1;
+              tlUi.hoverHandle = (tlUi.ctrlHeld && editCtrl && editCtrl.editable) ? ht.activeHandle : "";
+
+              if (tlUi.ctrlHeld && editCtrl && editCtrl.editable) {
+                if (tlUi.hoverHandle === "left" || tlUi.hoverHandle === "right") tlCanvas.style.cursor = "ew-resize";
+                else if (tlUi.hoverHandle === "move" || ht.bestInactive >= 0) tlCanvas.style.cursor = "grab";
+                else tlCanvas.style.cursor = "ew-resize";
+              } else if (tlUi.hoverClip >= 0) {
+                tlCanvas.style.cursor = "pointer";
+              } else {
+                tlCanvas.style.cursor = "ew-resize";
+              }
+
+              if (tlUi.hoverClip !== prevHovClip || tlUi.hoverHandle !== prevHovHdl || tlUi.ctrlHeld !== prevCtrl) {
+                drawTimeline();
+              }
+
               if (tlTip) {
                 var tipParts = ["#" + fHover];
+                if (ht.hoveredClips.length) {
+                  var names = [];
+                  for (var hi = 0; hi < ht.hoveredClips.length && names.length < 3; hi++) {
+                    var hc = st.clips[ht.hoveredClips[hi]];
+                    if (hc && names.indexOf(hc.name) === -1) names.push(hc.name);
+                  }
+                  if (names.length) {
+                    var extraC = ht.hoveredClips.length > names.length ? (" +" + (ht.hoveredClips.length - names.length)) : "";
+                    tipParts.push(names.join(" / ") + extraC);
+                  }
+                }
                 var sClips = currentClipObj() ? [currentClipObj()] : st.clips;
                 for (var si = 0; si < sClips.length; si++) {
                   var fs = sClips[si].frameSounds;
@@ -2054,16 +2382,35 @@
                     if (fs[fi].frame === fHover) tipParts.push("♪ " + baseName(fs[fi].sound));
                   }
                 }
-                var rect = tlCanvas.getBoundingClientRect();
                 tlTip.textContent = tipParts.join(" · ");
-                tlTip.style.left = Math.max(24, Math.min(rect.width - 24, ev.clientX - rect.left)) + "px";
+                tlTip.style.left = Math.max(24, Math.min(geom.cw - 24, lx)) + "px";
                 tlTip.classList.remove("hidden");
               }
             });
-            function endScrub() { scrubbing = false; }
-            tlCanvas.addEventListener("pointerup", endScrub);
-            tlCanvas.addEventListener("pointercancel", endScrub);
-            tlCanvas.addEventListener("pointerleave", function () { if (tlTip) tlTip.classList.add("hidden"); });
+
+            function endTimelineDrag() {
+              var d = tlUi.drag;
+              tlUi.drag = null;
+              if (d && d.kind === "range" && editCtrl) {
+                if (d.changed) {
+                  editCtrl.markAnimDirty();
+                } else {
+                  editCtrl.popUnusedUndo();
+                  drawTimeline();
+                }
+              }
+            }
+            tlCanvas.addEventListener("pointerup", endTimelineDrag);
+            tlCanvas.addEventListener("pointercancel", endTimelineDrag);
+            tlCanvas.addEventListener("pointerleave", function () {
+              if (!tlUi.drag) {
+                var changedH = tlUi.hoverClip !== -1 || tlUi.hoverHandle !== "";
+                tlUi.hoverClip = -1;
+                tlUi.hoverHandle = "";
+                if (changedH) drawTimeline();
+              }
+              if (tlTip) tlTip.classList.add("hidden");
+            });
           }
 
           // WebGL stage init & orbit/pan/zoom/gizmo/pick/drop
@@ -2207,6 +2554,9 @@
           } else if (box.classList.contains("hidden") || win._azGameHasFocus) {
             return;
           }
+          if (ev.key === "Control" || ev.key === "Meta") {
+            if (!tlUi.ctrlHeld) { tlUi.ctrlHeld = true; drawTimeline(); }
+          }
           var mod = (ev.ctrlKey || ev.metaKey) && !ev.altKey;
           var code = ev.code || "";
           if (mod && code === "KeyS") {
@@ -2282,7 +2632,20 @@
             requestDraw();
           }
         }
+        function onKeyUp(ev) {
+          if (disposed) return;
+          if (ev.key === "Control" || ev.key === "Meta") {
+            var nextC = !!(ev.ctrlKey || ev.metaKey);
+            if (tlUi.ctrlHeld !== nextC) { tlUi.ctrlHeld = nextC; drawTimeline(); }
+          }
+        }
+        function onWinBlur() {
+          if (disposed) return;
+          if (tlUi.ctrlHeld) { tlUi.ctrlHeld = false; drawTimeline(); }
+        }
         win.addEventListener("keydown", onKeyDown, true);
+        win.addEventListener("keyup", onKeyUp, true);
+        win.addEventListener("blur", onWinBlur);
 
         if (typeof ResizeObserver !== "undefined") {
           resizeObs = new ResizeObserver(function () {
@@ -2338,6 +2701,8 @@
             if (themeObs) { try { themeObs.disconnect(); } catch (_) {} themeObs = null; }
             document.removeEventListener("click", onDocClick);
             win.removeEventListener("keydown", onKeyDown, true);
+            win.removeEventListener("keyup", onKeyUp, true);
+            win.removeEventListener("blur", onWinBlur);
             if (renderer) { renderer.dispose(); renderer = null; }
           }
         };

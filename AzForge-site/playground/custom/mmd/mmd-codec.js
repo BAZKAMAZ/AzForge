@@ -1706,26 +1706,60 @@
     var oldNv = model.numVerts;
     if (oldNv >= 65534) return -1;
     var newNv = oldNv + 1;
+    var b = model.bounds && model.bounds.valid ? model.bounds : null;
+    var offsetMag = b ? Math.max(0.015, b.radius * 0.12) : 0.05;
     for (var f = 0; f < model.frames.length; f++) {
       var oldV = model.frames[f].verts;
       var nextV = new Float32Array(newNv * 8);
       nextV.set(oldV, 0);
-      var cx = 0, cy = 0, cz = 0, cu = 0, cv = 0, n = 0;
+      var cx = 0, cy = 0, cz = 0, nx = 0, ny = 0, nz = 0, cu = 0, cv = 0, n = 0;
       if (selIndices && selIndices.length) {
         for (var i = 0; i < selIndices.length; i++) {
           var vi = selIndices[i];
           if (vi < 0 || vi >= oldNv) continue;
-          cx += oldV[vi * 8]; cy += oldV[vi * 8 + 1]; cz += oldV[vi * 8 + 2];
-          cu += oldV[vi * 8 + 6]; cv += oldV[vi * 8 + 7];
+          var vo = vi * 8;
+          cx += oldV[vo]; cy += oldV[vo + 1]; cz += oldV[vo + 2];
+          nx += oldV[vo + 3]; ny += oldV[vo + 4]; nz += oldV[vo + 5];
+          cu += oldV[vo + 6]; cv += oldV[vo + 7];
           n++;
         }
       }
       var o = oldNv * 8;
-      if (n > 0) {
+      if (n === 1) {
+        var nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
+        if (nl > 1e-4) {
+          nextV[o] = cx + (nx / nl) * offsetMag;
+          nextV[o + 1] = cy + (ny / nl) * offsetMag;
+          nextV[o + 2] = cz + (nz / nl) * offsetMag;
+          nextV[o + 3] = nx / nl;
+          nextV[o + 4] = ny / nl;
+          nextV[o + 5] = nz / nl;
+        } else {
+          nextV[o] = cx;
+          nextV[o + 1] = cy + offsetMag;
+          nextV[o + 2] = cz;
+          nextV[o + 3] = 0; nextV[o + 4] = 1; nextV[o + 5] = 0;
+        }
+        nextV[o + 6] = cu;
+        nextV[o + 7] = cv;
+      } else if (n > 1) {
+        var nl2 = Math.sqrt(nx * nx + ny * ny + nz * nz);
         nextV[o] = cx / n; nextV[o + 1] = cy / n; nextV[o + 2] = cz / n;
+        if (nl2 > 1e-4) {
+          nextV[o + 3] = nx / nl2; nextV[o + 4] = ny / nl2; nextV[o + 5] = nz / nl2;
+        } else {
+          nextV[o + 3] = 0; nextV[o + 4] = 1; nextV[o + 5] = 0;
+        }
         nextV[o + 6] = cu / n; nextV[o + 7] = cv / n;
+      } else if (b) {
+        var fb = (model.frameBounds && model.frameBounds[f] && model.frameBounds[f].valid) ? model.frameBounds[f] : b;
+        nextV[o] = fb.center[0] + fb.radius * 0.35;
+        nextV[o + 1] = fb.center[1];
+        nextV[o + 2] = fb.center[2];
+        nextV[o + 3] = 0; nextV[o + 4] = 1; nextV[o + 5] = 0;
+      } else {
+        nextV[o + 3] = 0; nextV[o + 4] = 1; nextV[o + 5] = 0;
       }
-      nextV[o + 3] = 0; nextV[o + 4] = 1; nextV[o + 5] = 0;
       model.frames[f].verts = nextV;
     }
     model.numVerts = newNv;
@@ -1733,25 +1767,259 @@
     return oldNv;
   }
 
-  function addFaceFromSelection(model, sel3) {
-    if (!model || model.format !== "mmd" || !sel3 || sel3.length !== 3) return false;
-    var a = sel3[0] | 0, b = sel3[1] | 0, c = sel3[2] | 0;
-    if (a < 0 || b < 0 || c < 0 || a >= model.numVerts || b >= model.numVerts || c >= model.numVerts) return false;
-    if (a === b || b === c || a === c) return false;
-    var newLen = model.numIndices + 3;
+  function addFaceFromSelection(model, selIndices, frameIdx) {
+    var empty = { added: 0, tris: [], reason: "invalid" };
+    if (!model || model.format !== "mmd" || !model.frames.length || !selIndices || selIndices.length < 2) {
+      return empty;
+    }
+    var nv = model.numVerts;
+    var f0 = Math.max(0, Math.min(model.frames.length - 1, frameIdx | 0));
+    var verts = model.frames[f0].verts;
+    var refIdx = model.frames[0].indices;
+
+    // Deduplicate valid vertex indices while preserving order
+    var seen = Object.create(null);
+    var sel = [];
+    for (var i = 0; i < selIndices.length; i++) {
+      var vi = selIndices[i] | 0;
+      if (vi >= 0 && vi < nv && !seen[vi]) { seen[vi] = 1; sel.push(vi); }
+    }
+    if (sel.length < 2) return empty;
+
+    function distSq(a, b) {
+      var oa = a * 8, ob = b * 8;
+      var dx = verts[oa] - verts[ob], dy = verts[oa + 1] - verts[ob + 1], dz = verts[oa + 2] - verts[ob + 2];
+      return dx * dx + dy * dy + dz * dz;
+    }
+    function triAreaSq(a, b, c) {
+      var oa = a * 8, ob = b * 8, oc = c * 8;
+      var ex = verts[ob] - verts[oa], ey = verts[ob + 1] - verts[oa + 1], ez = verts[ob + 2] - verts[oa + 2];
+      var fx = verts[oc] - verts[oa], fy = verts[oc + 1] - verts[oa + 1], fz = verts[oc + 2] - verts[oa + 2];
+      var cx = ey * fz - ez * fy, cy = ez * fx - ex * fz, cz = ex * fy - ey * fx;
+      return cx * cx + cy * cy + cz * cz;
+    }
+    var triKeySet = Object.create(null);
+    function triKey(a, b, c) {
+      var x = a, y = b, z = c, tmp;
+      if (x > y) { tmp = x; x = y; y = tmp; }
+      if (y > z) { tmp = y; y = z; z = tmp; }
+      if (x > y) { tmp = x; x = y; y = tmp; }
+      return x + "," + y + "," + z;
+    }
+    for (var t = 0; t + 2 < refIdx.length; t += 3) {
+      triKeySet[triKey(refIdx[t], refIdx[t + 1], refIdx[t + 2])] = 1;
+    }
+
+    var adj = buildAdjacency(nv, refIdx);
+    var toAdd = [];
+    var reason = "invalid";
+
+    function pushTri(a, b, c) {
+      if (a === b || b === c || a === c) return false;
+      var k = triKey(a, b, c);
+      if (triKeySet[k]) { reason = "exists"; return false; }
+      triKeySet[k] = 1;
+      toAdd.push([a, b, c]);
+      return true;
+    }
+
+    if (sel.length === 2) {
+      var v0 = sel[0], v1 = sel[1];
+      if (distSq(v0, v1) <= 1e-10) {
+        return { added: 0, tris: [], reason: "colocated" };
+      }
+      var mx = (verts[v0 * 8] + verts[v1 * 8]) * 0.5;
+      var my = (verts[v0 * 8 + 1] + verts[v1 * 8 + 1]) * 0.5;
+      var mz = (verts[v0 * 8 + 2] + verts[v1 * 8 + 2]) * 0.5;
+      function scoreCand(u) {
+        var ou = u * 8;
+        var d0 = Math.sqrt(distSq(u, v0));
+        var d1 = Math.sqrt(distSq(u, v1));
+        var dm = Math.hypot(verts[ou] - mx, verts[ou + 1] - my, verts[ou + 2] - mz);
+        return d0 + d1 + dm * 0.5;
+      }
+      function pickBestFrom(list) {
+        var bestU = -1, bestSc = Infinity;
+        for (var k = 0; k < list.length; k++) {
+          var u = list[k];
+          if (u === v0 || u === v1 || u < 0 || u >= nv) continue;
+          if (triKeySet[triKey(v0, v1, u)]) { reason = "exists"; continue; }
+          if (triAreaSq(v0, v1, u) <= 1e-10) continue;
+          var sc = scoreCand(u);
+          if (sc < bestSc) { bestSc = sc; bestU = u; }
+        }
+        return bestU;
+      }
+
+      // Tier 1: common neighbor of both v0 and v1
+      var adj0 = adj[v0] || [];
+      var adj1 = adj[v1] || [];
+      var set1 = Object.create(null);
+      for (var j1 = 0; j1 < adj1.length; j1++) set1[adj1[j1]] = 1;
+      var common = [];
+      for (var j0 = 0; j0 < adj0.length; j0++) {
+        if (set1[adj0[j0]]) common.push(adj0[j0]);
+      }
+      var bestThird = pickBestFrom(common);
+
+      // Tier 2: neighbor of either v0 or v1 on the existing mesh
+      if (bestThird < 0) {
+        var nbrs = adj0.concat(adj1);
+        bestThird = pickBestFrom(nbrs);
+      }
+
+      // Tier 3: nearest existing mesh vertex (connects floating 2-vert pair to main model)
+      if (bestThird < 0) {
+        var meshVerts = [];
+        var otherVerts = [];
+        for (var u2 = 0; u2 < nv; u2++) {
+          if (u2 === v0 || u2 === v1) continue;
+          if (adj[u2] && adj[u2].length) meshVerts.push(u2);
+          else otherVerts.push(u2);
+        }
+        bestThird = pickBestFrom(meshVerts);
+        if (bestThird < 0) bestThird = pickBestFrom(otherVerts);
+      }
+
+      if (bestThird >= 0) {
+        pushTri(v0, v1, bestThird);
+      }
+    } else if (sel.length === 3) {
+      if (triAreaSq(sel[0], sel[1], sel[2]) <= 1e-10) {
+        return { added: 0, tris: [], reason: "colocated" };
+      }
+      pushTri(sel[0], sel[1], sel[2]);
+    } else {
+      // 4+ vertices: check if isolated vertex/vertices are combined with a selected part of the mesh
+      var isolated = [];
+      var connected = [];
+      for (var si = 0; si < sel.length; si++) {
+        var sv = sel[si];
+        if (adj[sv] && adj[sv].length) connected.push(sv);
+        else isolated.push(sv);
+      }
+      if (isolated.length > 0 && connected.length >= 2 && connected.length > 6) {
+        var connSet = Object.create(null);
+        for (var ci = 0; ci < connected.length; ci++) connSet[connected[ci]] = 1;
+        for (var ii = 0; ii < isolated.length; ii++) {
+          var iso = isolated[ii];
+          // Find closest vertex in connected, then best adjacent vertex in connected forming a triangle
+          var nearest = -1, nearD = Infinity;
+          for (var c2 = 0; c2 < connected.length; c2++) {
+            var cv = connected[c2];
+            var d2 = distSq(iso, cv);
+            if (d2 > 1e-10 && d2 < nearD) { nearD = d2; nearest = cv; }
+          }
+          if (nearest < 0) continue;
+          var bestPartner = -1, bestPSc = Infinity;
+          var nAdj = adj[nearest] || [];
+          for (var na = 0; na < nAdj.length; na++) {
+            var p = nAdj[na];
+            if (!connSet[p] || p === nearest) continue;
+            if (triKeySet[triKey(iso, nearest, p)]) { reason = "exists"; continue; }
+            if (triAreaSq(iso, nearest, p) <= 1e-10) continue;
+            var scP = distSq(iso, p);
+            if (scP < bestPSc) { bestPSc = scP; bestPartner = p; }
+          }
+          if (bestPartner < 0) {
+            for (var c3 = 0; c3 < connected.length; c3++) {
+              var p2 = connected[c3];
+              if (p2 === nearest) continue;
+              if (triKeySet[triKey(iso, nearest, p2)]) continue;
+              if (triAreaSq(iso, nearest, p2) <= 1e-10) continue;
+              var scP2 = distSq(iso, p2);
+              if (scP2 < bestPSc) { bestPSc = scP2; bestPartner = p2; }
+            }
+          }
+          if (bestPartner >= 0) pushTri(iso, nearest, bestPartner);
+        }
+      } else {
+        // Order polygon vertices cyclically around centroid in their best-fit plane, then fan-triangulate
+        var cen = computeSelectionCenter(verts, sel);
+        var avgN = [0, 0, 0];
+        for (var pi = 0; pi < sel.length; pi++) {
+          var a1 = sel[pi], b1 = sel[(pi + 1) % sel.length];
+          var px1 = verts[a1 * 8] - cen[0], py1 = verts[a1 * 8 + 1] - cen[1], pz1 = verts[a1 * 8 + 2] - cen[2];
+          var px2 = verts[b1 * 8] - cen[0], py2 = verts[b1 * 8 + 1] - cen[1], pz2 = verts[b1 * 8 + 2] - cen[2];
+          avgN[0] += py1 * pz2 - pz1 * py2;
+          avgN[1] += pz1 * px2 - px1 * pz2;
+          avgN[2] += px1 * py2 - py1 * px2;
+        }
+        var nl = Math.hypot(avgN[0], avgN[1], avgN[2]);
+        if (nl < 1e-6) {
+          // Fallback normal from first non-colinear triple
+          for (var t1 = 1; t1 < sel.length - 1 && nl < 1e-6; t1++) {
+            var q0 = sel[0], q1 = sel[t1], q2 = sel[t1 + 1];
+            var ex = verts[q1 * 8] - verts[q0 * 8], ey = verts[q1 * 8 + 1] - verts[q0 * 8 + 1], ez = verts[q1 * 8 + 2] - verts[q0 * 8 + 2];
+            var fx = verts[q2 * 8] - verts[q0 * 8], fy = verts[q2 * 8 + 1] - verts[q0 * 8 + 1], fz = verts[q2 * 8 + 2] - verts[q0 * 8 + 2];
+            avgN = [ey * fz - ez * fy, ez * fx - ex * fz, ex * fy - ey * fx];
+            nl = Math.hypot(avgN[0], avgN[1], avgN[2]);
+          }
+        }
+        var ordered = sel.slice();
+        if (nl >= 1e-6) {
+          var nn = [avgN[0] / nl, avgN[1] / nl, avgN[2] / nl];
+          var refAxis = Math.abs(nn[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+          var ux = nn[1] * refAxis[2] - nn[2] * refAxis[1];
+          var uy = nn[2] * refAxis[0] - nn[0] * refAxis[2];
+          var uz = nn[0] * refAxis[1] - nn[1] * refAxis[0];
+          var ul = Math.hypot(ux, uy, uz) || 1;
+          ux /= ul; uy /= ul; uz /= ul;
+          var vx = nn[1] * uz - nn[2] * uy;
+          var vy = nn[2] * ux - nn[0] * uz;
+          var vz = nn[0] * uy - nn[1] * ux;
+          ordered.sort(function (va, vb) {
+            var dax = verts[va * 8] - cen[0], day = verts[va * 8 + 1] - cen[1], daz = verts[va * 8 + 2] - cen[2];
+            var dbx = verts[vb * 8] - cen[0], dby = verts[vb * 8 + 1] - cen[1], dbz = verts[vb * 8 + 2] - cen[2];
+            return Math.atan2(dax * vx + day * vy + daz * vz, dax * ux + day * uy + daz * uz) -
+                   Math.atan2(dbx * vx + dby * vy + dbz * vz, dbx * ux + dby * uy + dbz * uz);
+          });
+        }
+        var maxTris = Math.min(ordered.length - 2, 62);
+        for (var fi = 1; fi <= maxTris; fi++) {
+          var p0 = ordered[0], p1 = ordered[fi], p2 = ordered[fi + 1];
+          if (triAreaSq(p0, p1, p2) > 1e-10) pushTri(p0, p1, p2);
+        }
+      }
+    }
+
+    if (!toAdd.length) return { added: 0, tris: [], reason: reason };
+
+    var addIndicesCount = toAdd.length * 3;
+    var newLen = model.numIndices + addIndicesCount;
     for (var f = 0; f < model.frames.length; f++) {
       var oldI = model.frames[f].indices;
-      var nextI = new Uint16Array(newLen);
+      var nextI = new Uint16Array(oldI.length + addIndicesCount);
       nextI.set(oldI, 0);
-      nextI[oldI.length] = a;
-      nextI[oldI.length + 1] = b;
-      nextI[oldI.length + 2] = c;
+      var w = oldI.length;
+      for (var ti = 0; ti < toAdd.length; ti++) {
+        nextI[w++] = toAdd[ti][0];
+        nextI[w++] = toAdd[ti][1];
+        nextI[w++] = toAdd[ti][2];
+      }
       model.frames[f].indices = nextI;
     }
     model.numIndices = newLen;
     model.numTris = Math.floor(newLen / 3);
+
+    // Recompute normals for any previously-isolated vertices touched by the new faces
+    var newlyConnected = [];
+    var ncSeen = Object.create(null);
+    for (var ti2 = 0; ti2 < toAdd.length; ti2++) {
+      for (var k2 = 0; k2 < 3; k2++) {
+        var vIdx = toAdd[ti2][k2];
+        if (!ncSeen[vIdx] && (!adj[vIdx] || adj[vIdx].length === 0)) {
+          ncSeen[vIdx] = 1;
+          newlyConnected.push(vIdx);
+        }
+      }
+    }
+    if (newlyConnected.length) {
+      recalculateNormals(model, 0, newlyConnected, true);
+    }
+
     rebuildModelParts(model);
-    return true;
+    return { added: toAdd.length, tris: toAdd, reason: "ok" };
   }
 
   function deleteVertices(model, selIndices) {
