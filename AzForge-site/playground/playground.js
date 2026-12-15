@@ -36,6 +36,8 @@
     var depth = 0;
     var saved = typeof WeakMap !== "undefined" ? new WeakMap() : null;
     var fallbackSaved = [];
+    var restoreTimers = typeof WeakMap !== "undefined" ? new WeakMap() : null;
+    var fallbackTimers = [];
     var FADE_DOWN_SEC = 0.025;
     var FADE_UP_SEC = 0.35;
 
@@ -57,6 +59,34 @@
       if (saved) { saved.delete(ctx); return; }
       fallbackSaved = fallbackSaved.filter(function (p) { return p[0] !== ctx; });
     }
+    function clearRestoreTimer(ctx) {
+      if (restoreTimers) {
+        var tid = restoreTimers.get(ctx);
+        if (tid) { clearTimeout(tid); restoreTimers.delete(ctx); }
+        return;
+      }
+      for (var i = 0; i < fallbackTimers.length; i++) {
+        if (fallbackTimers[i][0] === ctx) {
+          clearTimeout(fallbackTimers[i][1]);
+          fallbackTimers.splice(i, 1);
+          return;
+        }
+      }
+    }
+    function setRestoreTimer(ctx, tid) {
+      clearRestoreTimer(ctx);
+      if (restoreTimers) { restoreTimers.set(ctx, tid); return; }
+      fallbackTimers.push([ctx, tid]);
+    }
+    function holdGainNow(param, now, fallbackVal) {
+      var cur = Number.isFinite(param.value) ? param.value : fallbackVal;
+      if (typeof param.cancelAndHoldAtTime === "function") {
+        param.cancelAndHoldAtTime(now);
+      } else {
+        param.cancelScheduledValues(now);
+        param.setValueAtTime(cur, now);
+      }
+    }
     function eachAlCtx(fn) {
       if (typeof window.AL === "undefined" || !window.AL || !window.AL.contexts) return;
       if (typeof window.AL.contexts.forEach === "function") {
@@ -65,6 +95,7 @@
     }
     function rampDown() {
       eachAlCtx(function (c) {
+        clearRestoreTimer(c);
         var param = c.gain.gain;
         var prev = getSaved(c);
         if (prev === null) {
@@ -74,8 +105,7 @@
         try {
           if (c.audioCtx && c.audioCtx.state === "running") {
             var now = c.audioCtx.currentTime;
-            param.cancelScheduledValues(now);
-            param.setValueAtTime(param.value, now);
+            holdGainNow(param, now, getSaved(c) || 1);
             param.linearRampToValueAtTime(0, now + FADE_DOWN_SEC);
           } else {
             param.value = 0;
@@ -89,19 +119,36 @@
       eachAlCtx(function (c) {
         var prev = getSaved(c);
         if (prev === null) return;
-        clearSaved(c);
+        clearRestoreTimer(c);
         var param = c.gain.gain;
         try {
           if (c.audioCtx && c.audioCtx.state === "running") {
             var now = c.audioCtx.currentTime;
-            param.cancelScheduledValues(now);
-            param.setValueAtTime(param.value, now);
+            holdGainNow(param, now, 0);
             param.linearRampToValueAtTime(prev, now + FADE_UP_SEC);
+            // Keep `saved` intact until the ramp finishes so rapid pause/play never snapshots a mid-ramp gain
+            var tid = setTimeout(function () {
+              if (depth === 0) {
+                try {
+                  if (c.audioCtx && c.audioCtx.state === "running") {
+                    var tEnd = c.audioCtx.currentTime;
+                    param.cancelScheduledValues(tEnd);
+                    param.setValueAtTime(prev, tEnd);
+                  } else {
+                    param.value = prev;
+                  }
+                } catch (_e) {}
+                clearSaved(c);
+              }
+            }, Math.round(FADE_UP_SEC * 1000) + 60);
+            setRestoreTimer(c, tid);
           } else {
             param.value = prev;
+            clearSaved(c);
           }
         } catch (_) {
           try { param.value = prev; } catch (_2) {}
+          clearSaved(c);
         }
       });
     }
@@ -438,12 +485,13 @@
   });
   window.addEventListener("pointermove", function (e) {
     if (document.body.getAttribute("data-spotlight") === "off") return;
-    if (document.body.classList.contains("in-game-viewport")) return;
+    if (document.body.classList.contains("in-game-viewport") || document.body.classList.contains("in-canvas-surface")) return;
     if (bg) { bg.style.setProperty("--gx", e.clientX + "px"); bg.style.setProperty("--gy", e.clientY + "px"); }
   }, { passive: true });
   cards.forEach(function (card) {
     card.addEventListener("pointermove", function (e) {
       if (document.body.getAttribute("data-spotlight") === "off") return;
+      if (document.body.classList.contains("in-canvas-surface")) return;
       if (document.body.classList.contains("in-game-viewport") && card.classList.contains("pg-viewport-pane")) return;
       var r = card.getBoundingClientRect();
       card.style.setProperty("--mx", (e.clientX - r.left) + "px");

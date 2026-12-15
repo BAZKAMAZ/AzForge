@@ -623,7 +623,6 @@
           h: 0,
           layers: [],
           activeLayer: 0,
-          layerSeq: 1,
           composite: null,
           dirty: false,
           saving: false,
@@ -631,19 +630,22 @@
           showGrid: true,
           showChecker: true,
           showTools: (win.innerWidth || 0) > 1120,
-          showLayers: (win.innerWidth || 0) > 1120,
+          showLayers: (box.clientWidth || win.innerWidth || 0) >= 640 && (win.innerWidth || 0) > 1120,
+          layersAutoHidden: false,
           zoom: 1,
           panX: 0,
           panY: 0,
           hoverX: -1,
           hoverY: -1,
           tool: "hand", // hand | brush | eraser | fill | picker | select | line | rect | ellipse
+          lastPaintTool: "brush",
           shapeMode: "fill", // outline | fill | both
           brushSize: 1,
           color1: [255, 255, 255, 255],
           color2: [0, 0, 0, 255],
           activeColorSlot: 0,
           sel: null, // { x, y, w, h }
+          xform: null, // active floating transform for selection or shape
           clipboard: null, // { w, h, pixels }
           paste: null, // { x, y, w, h, pixels }
           undo: [],
@@ -653,13 +655,19 @@
         };
 
         var ptr = {
-          mode: null, // pan | paint | shape | select | paste
+          mode: null, // pan | paint | shape | select | paste | xform-move | xform-scale | xform-rot
           startClientX: 0, startClientY: 0,
           startPanX: 0, startPanY: 0,
+          moved: false,
+          commitOnRelease: false,
           lastPxX: -1, lastPxY: -1,
           shapeX0: 0, shapeY0: 0, shapeX1: 0, shapeY1: 0,
           selX0: 0, selY0: 0,
           pasteOffX: 0, pasteOffY: 0,
+          xfDir: "", xfFx: 0, xfFy: 0,
+          xfStartCx: 0, xfStartCy: 0, xfStartW: 0, xfStartH: 0,
+          xfStartAngle: 0, xfStartPtrAngle: 0,
+          xfAnchorWx: 0, xfAnchorWy: 0,
           spaceDown: false
         };
 
@@ -669,7 +677,26 @@
         var offDirty = true;
         var pasteCanvas = document.createElement("canvas");
         var pasteCtx = pasteCanvas.getContext("2d");
+        var xformCanvas = document.createElement("canvas");
+        var xformCtx = xformCanvas.getContext("2d");
+        var xformPad = 0;
         var rafId = 0;
+
+        function nextLayerName() {
+          var used = Object.create(null);
+          for (var i = 0; i < st.layers.length; i++) {
+            var m = /^(?:Layer|Слой)\s+(\d+)$/i.exec(String(st.layers[i].name || "").trim());
+            if (m) used[parseInt(m[1], 10)] = true;
+          }
+          var n = 1;
+          while (used[n]) n++;
+          return T("Слой ", "Layer ") + n;
+        }
+
+        function setCanvasSpotlightSuppressed(on) {
+          if (on) document.body.classList.add("in-canvas-surface");
+          else document.body.classList.remove("in-canvas-surface");
+        }
 
         var root = document.createElement("div");
         root.className = "azce-root aztv-root";
@@ -719,11 +746,13 @@
           });
           st.activeLayer = clamp(snap.activeLayer, 0, Math.max(0, st.layers.length - 1));
           st.paste = null;
+          st.xform = null;
           clampSelection();
           rebuildComposite();
           setDirty(true);
           updateUndoButtons();
           updateMetaLabels();
+          updateSelectionBar();
           if (st.showLayers) renderLayersList();
         }
 
@@ -735,12 +764,14 @@
         }
 
         function doUndo() {
+          if (st.xform) { cancelXform(); return; }
           if (!st.undo.length) return;
           st.redo.push(snapshotClone());
           restoreSnapshot(st.undo.pop());
         }
 
         function doRedo() {
+          if (st.xform) commitXform();
           if (!st.redo.length) return;
           st.undo.push(snapshotClone());
           restoreSnapshot(st.redo.pop());
@@ -941,6 +972,7 @@
 
         /* ----- Selection / Clipboard / Floating Paste ----- */
         function copySelection() {
+          if (st.xform) commitXform();
           var l = activeLayerObj();
           if (!l || !st.sel) return;
           st.clipboard = {
@@ -952,6 +984,7 @@
         }
 
         function deleteSelection() {
+          if (st.xform) commitXform();
           var l = activeLayerObj();
           if (!l || !st.sel) return;
           pushUndo();
@@ -966,6 +999,7 @@
         }
 
         function cutSelection() {
+          if (st.xform) commitXform();
           if (!st.sel) return;
           copySelection();
           deleteSelection();
@@ -973,6 +1007,7 @@
 
         function startPaste() {
           if (!st.clipboard || !st.loaded) return;
+          if (st.xform) commitXform();
           if (st.paste) commitPaste();
           st.paste = {
             x: st.sel ? st.sel.x : Math.max(0, Math.floor((st.w - st.clipboard.w) * 0.5)),
@@ -1019,9 +1054,271 @@
           updateSelectionBar();
         }
 
+        /* ----- Interactive 8-Point Transform (Selection & Shapes) ----- */
+        var XFORM_HANDLES = [
+          { dir: "TL", fx: -1, fy: -1, baseDeg: 135 },
+          { dir: "T",  fx:  0, fy: -1, baseDeg: 90 },
+          { dir: "TR", fx:  1, fy: -1, baseDeg: 45 },
+          { dir: "R",  fx:  1, fy:  0, baseDeg: 0 },
+          { dir: "BR", fx:  1, fy:  1, baseDeg: 135 },
+          { dir: "B",  fx:  0, fy:  1, baseDeg: 90 },
+          { dir: "BL", fx: -1, fy:  1, baseDeg: 45 },
+          { dir: "L",  fx: -1, fy:  0, baseDeg: 0 }
+        ];
+
+        function activeTransformBox() {
+          if (st.xform) {
+            return {
+              cx: st.xform.cx, cy: st.xform.cy,
+              w: st.xform.w, h: st.xform.h,
+              angle: st.xform.angle, live: true
+            };
+          }
+          if (st.showTools && st.tool === "hand" && st.sel) {
+            return {
+              cx: st.sel.x + st.sel.w * 0.5,
+              cy: st.sel.y + st.sel.h * 0.5,
+              w: st.sel.w, h: st.sel.h,
+              angle: 0, live: false
+            };
+          }
+          return null;
+        }
+
+        function xformLocalToScreen(tb, lx, ly) {
+          var cs = Math.cos(tb.angle), sn = Math.sin(tb.angle);
+          var wx = tb.cx + lx * cs - ly * sn;
+          var wy = tb.cy + lx * sn + ly * cs;
+          return { x: st.panX + wx * st.zoom, y: st.panY + wy * st.zoom, wx: wx, wy: wy };
+        }
+
+        function screenToXformLocal(tb, vx, vy) {
+          var wx = (vx - st.panX) / st.zoom;
+          var wy = (vy - st.panY) / st.zoom;
+          var dx = wx - tb.cx, dy = wy - tb.cy;
+          var cs = Math.cos(tb.angle), sn = Math.sin(tb.angle);
+          return { lx: dx * cs + dy * sn, ly: -dx * sn + dy * cs, wx: wx, wy: wy };
+        }
+
+        function getXformHandlePoints(tb) {
+          var hw = tb.w * 0.5, hh = tb.h * 0.5;
+          var out = [];
+          for (var i = 0; i < XFORM_HANDLES.length; i++) {
+            var hd = XFORM_HANDLES[i];
+            var pt = xformLocalToScreen(tb, hd.fx * hw, hd.fy * hh);
+            var deg = ((hd.baseDeg + (tb.angle * 180 / Math.PI)) % 180 + 180) % 180;
+            var cur = (deg < 22.5 || deg >= 157.5) ? "ew-resize"
+              : (deg < 67.5 ? "nesw-resize" : (deg < 112.5 ? "ns-resize" : "nwse-resize"));
+            out.push({ dir: hd.dir, fx: hd.fx, fy: hd.fy, x: pt.x, y: pt.y, cursor: cur });
+          }
+          return out;
+        }
+
+        function hitTestXformHandle(vx, vy) {
+          var tb = activeTransformBox();
+          if (!tb) return null;
+          var pts = getXformHandlePoints(tb);
+          for (var i = 0; i < pts.length; i++) {
+            if (Math.abs(vx - pts[i].x) <= 9 && Math.abs(vy - pts[i].y) <= 9) return pts[i];
+          }
+          return null;
+        }
+
+        function isInsideXformBox(vx, vy) {
+          var tb = activeTransformBox();
+          if (!tb) return false;
+          var loc = screenToXformLocal(tb, vx, vy);
+          var padPx = 6 / Math.max(0.05, st.zoom);
+          return Math.abs(loc.lx) <= tb.w * 0.5 + padPx && Math.abs(loc.ly) <= tb.h * 0.5 + padPx;
+        }
+
+        function syncXformCanvas() {
+          var xf = st.xform;
+          if (!xf) return;
+          if (xf.kind === "selection") {
+            xformPad = 0;
+            if (xformCanvas.width !== xf.srcW || xformCanvas.height !== xf.srcH) {
+              xformCanvas.width = xf.srcW;
+              xformCanvas.height = xf.srcH;
+            }
+            var id = xformCtx.createImageData(xf.srcW, xf.srcH);
+            id.data.set(xf.srcPixels);
+            xformCtx.putImageData(id, 0, 0);
+            return;
+          }
+          // Rasterize editable shape crisply at its current width/height using existing rasterizers
+          var rw = Math.max(1, Math.round(xf.w));
+          var rh = Math.max(1, Math.round(xf.h));
+          var pad = Math.ceil(Math.max(1, xf.brushSize) * 0.5) + 1;
+          xformPad = pad;
+          var tw = rw + pad * 2;
+          var th = rh + pad * 2;
+          var tmpLayer = { pixels: new Uint8Array(tw * th * 4) };
+          var savedW = st.w, savedH = st.h, savedSel = st.sel;
+          st.w = tw; st.h = th; st.sel = null;
+          try {
+            if (xf.shapeTool === "line") {
+              if (xf.lineDir >= 0) {
+                strokeLine(tmpLayer, pad, pad, pad + rw - 1, pad + rh - 1, xf.fillCol, xf.brushSize, false);
+              } else {
+                strokeLine(tmpLayer, pad, pad + rh - 1, pad + rw - 1, pad, xf.fillCol, xf.brushSize, false);
+              }
+            } else if (xf.shapeTool === "rect") {
+              rasterRect(tmpLayer, pad, pad, pad + rw - 1, pad + rh - 1, xf.fillCol, xf.outCol, xf.shapeMode, xf.brushSize);
+            } else if (xf.shapeTool === "ellipse") {
+              rasterEllipse(tmpLayer, pad, pad, pad + rw - 1, pad + rh - 1, xf.fillCol, xf.outCol, xf.shapeMode, xf.brushSize);
+            }
+          } finally {
+            st.w = savedW; st.h = savedH; st.sel = savedSel;
+          }
+          if (xformCanvas.width !== tw || xformCanvas.height !== th) {
+            xformCanvas.width = tw;
+            xformCanvas.height = th;
+          }
+          var id2 = xformCtx.createImageData(tw, th);
+          id2.data.set(tmpLayer.pixels);
+          xformCtx.putImageData(id2, 0, 0);
+        }
+
+        function liftSelectionToXform() {
+          if (st.xform) return st.xform;
+          var l = activeLayerObj();
+          if (!l || !st.sel) return null;
+          var s = st.sel;
+          var orig = new Uint8Array(l.pixels);
+          var cropped = cropPixels(l.pixels, st.w, st.h, s.x, s.y, s.w, s.h);
+          for (var y = s.y; y < s.y + s.h; y++) {
+            for (var x = s.x; x < s.x + s.w; x++) {
+              var i = (y * st.w + x) * 4;
+              l.pixels[i] = 0; l.pixels[i + 1] = 0; l.pixels[i + 2] = 0; l.pixels[i + 3] = 0;
+            }
+          }
+          st.xform = {
+            kind: "selection",
+            cx: s.x + s.w * 0.5,
+            cy: s.y + s.h * 0.5,
+            w: s.w,
+            h: s.h,
+            angle: 0,
+            srcW: s.w,
+            srcH: s.h,
+            srcPixels: cropped,
+            origLayerPixels: orig
+          };
+          syncXformCanvas();
+          rebuildComposite();
+          updateSelectionBar();
+          return st.xform;
+        }
+
+        function createShapeXform(tool, x0, y0, x1, y1) {
+          var lx = Math.min(x0, x1), rx = Math.max(x0, x1);
+          var ty = Math.min(y0, y1), by = Math.max(y0, y1);
+          var w = rx - lx + 1, h = by - ty + 1;
+          var dir = ((x1 - x0) * (y1 - y0) >= 0) ? 1 : -1;
+          st.xform = {
+            kind: "shape",
+            shapeTool: tool,
+            lineDir: dir,
+            cx: lx + w * 0.5,
+            cy: ty + h * 0.5,
+            w: w,
+            h: h,
+            angle: 0,
+            fillCol: (tool === "line" ? activeColor() : st.color1).slice(),
+            outCol: st.color2.slice(),
+            shapeMode: st.shapeMode,
+            brushSize: st.brushSize
+          };
+          syncXformCanvas();
+          updateSelectionBar();
+          scheduleDraw();
+        }
+
+        function commitXform() {
+          var xf = st.xform;
+          var l = activeLayerObj();
+          if (!xf || !l) { st.xform = null; updateSelectionBar(); return; }
+          syncXformCanvas();
+
+          var tmp = document.createElement("canvas");
+          tmp.width = st.w; tmp.height = st.h;
+          var g = tmp.getContext("2d");
+          g.save();
+          g.translate(xf.cx, xf.cy);
+          g.rotate(xf.angle);
+          var isRotated = Math.abs(xf.angle) > 0.001;
+          var isScaled = xf.kind === "selection" && (Math.abs(xf.w - xf.srcW) > 0.01 || Math.abs(xf.h - xf.srcH) > 0.01);
+          g.imageSmoothingEnabled = isRotated || isScaled;
+          if (xf.kind === "selection") {
+            g.drawImage(xformCanvas, -xf.w * 0.5, -xf.h * 0.5, xf.w, xf.h);
+          } else {
+            var drawW = Math.max(1, Math.round(xf.w)) + xformPad * 2;
+            var drawH = Math.max(1, Math.round(xf.h)) + xformPad * 2;
+            g.drawImage(xformCanvas, -drawW * 0.5, -drawH * 0.5, drawW, drawH);
+          }
+          g.restore();
+          var rendered = g.getImageData(0, 0, st.w, st.h).data;
+
+          // Push a single clean Undo state (for selection, restore pre-cut layer first so 1 Undo restores untouched layer!)
+          if (xf.kind === "selection" && xf.origLayerPixels) {
+            var cutPixels = new Uint8Array(l.pixels);
+            l.pixels.set(xf.origLayerPixels);
+            pushUndo();
+            l.pixels.set(cutPixels);
+          } else {
+            pushUndo();
+          }
+
+          var prevSel = st.sel;
+          if (xf.kind === "selection") st.sel = null;
+          for (var y = 0; y < st.h; y++) {
+            for (var x = 0; x < st.w; x++) {
+              var si = (y * st.w + x) * 4;
+              var a = rendered[si + 3];
+              if (a === 0) continue;
+              setLayerPixel(l, x, y, rendered[si], rendered[si + 1], rendered[si + 2], a, false);
+            }
+          }
+
+          if (xf.kind === "selection") {
+            var cs = Math.abs(Math.cos(xf.angle)), sn = Math.abs(Math.sin(xf.angle));
+            var bbW = xf.w * cs + xf.h * sn;
+            var bbH = xf.w * sn + xf.h * cs;
+            st.sel = {
+              x: Math.floor(xf.cx - bbW * 0.5),
+              y: Math.floor(xf.cy - bbH * 0.5),
+              w: Math.max(1, Math.ceil(bbW)),
+              h: Math.max(1, Math.ceil(bbH))
+            };
+            clampSelection();
+          } else {
+            st.sel = prevSel;
+          }
+
+          st.xform = null;
+          rebuildComposite();
+          setDirty(true);
+          updateSelectionBar();
+        }
+
+        function cancelXform() {
+          var xf = st.xform;
+          if (!xf) return;
+          var l = activeLayerObj();
+          if (xf.kind === "selection" && xf.origLayerPixels && l) {
+            l.pixels.set(xf.origLayerPixels);
+            rebuildComposite();
+          }
+          st.xform = null;
+          updateSelectionBar();
+          scheduleDraw();
+        }
+
         /* ----- Transforms ----- */
         function applyTransformAll(kind) {
           if (!st.loaded) return;
+          if (st.xform) commitXform();
           if (st.paste) commitPaste();
           pushUndo();
           if (kind === "fliph") {
@@ -1188,8 +1485,27 @@
           g.lineWidth = 1;
           g.strokeRect(Math.floor(ix) + 0.5, Math.floor(iy) + 0.5, Math.round(iw), Math.round(ih));
 
-          // Selection marquee
-          if (st.sel) {
+          // Floating transform (selection or editable shape)
+          if (st.xform) {
+            var xf = st.xform;
+            var xcx = ix + xf.cx * st.zoom;
+            var xcy = iy + xf.cy * st.zoom;
+            g.save();
+            g.translate(xcx, xcy);
+            g.rotate(xf.angle);
+            g.imageSmoothingEnabled = Math.abs(xf.angle) > 0.001;
+            if (xf.kind === "selection") {
+              g.drawImage(xformCanvas, -xf.w * 0.5 * st.zoom, -xf.h * 0.5 * st.zoom, xf.w * st.zoom, xf.h * st.zoom);
+            } else {
+              var rwDraw = (Math.max(1, Math.round(xf.w)) + xformPad * 2) * st.zoom;
+              var rhDraw = (Math.max(1, Math.round(xf.h)) + xformPad * 2) * st.zoom;
+              g.drawImage(xformCanvas, -rwDraw * 0.5, -rhDraw * 0.5, rwDraw, rhDraw);
+            }
+            g.restore();
+          }
+
+          // Selection marquee (when not lifted into active xform)
+          if (st.sel && !(st.xform && st.xform.kind === "selection")) {
             var slx = ix + st.sel.x * st.zoom;
             var sly = iy + st.sel.y * st.zoom;
             var slw = st.sel.w * st.zoom;
@@ -1203,8 +1519,55 @@
             g.setLineDash([]);
           }
 
+          // 8-point transform box & handles (selection in Pan/View or live editable shape)
+          var tb = activeTransformBox();
+          if (tb) {
+            var tcx = ix + tb.cx * st.zoom;
+            var tcy = iy + tb.cy * st.zoom;
+            var twPx = tb.w * st.zoom;
+            var thPx = tb.h * st.zoom;
+            g.save();
+            g.translate(tcx, tcy);
+            g.rotate(tb.angle);
+            g.strokeStyle = "#38bdf8";
+            g.lineWidth = 1.5;
+            g.strokeRect(-twPx * 0.5, -thPx * 0.5, twPx, thPx);
+            g.restore();
+
+            var hPts = getXformHandlePoints(tb);
+            g.save();
+            for (var hi = 0; hi < hPts.length; hi++) {
+              var hp = hPts[hi];
+              g.fillStyle = "#f0f9ff";
+              g.strokeStyle = "#0284c7";
+              g.lineWidth = 1.5;
+              g.fillRect(hp.x - 4, hp.y - 4, 8, 8);
+              g.strokeRect(hp.x - 4, hp.y - 4, 8, 8);
+            }
+            // Live angle / size HUD pill while transforming
+            if (ptr.mode === "xform-rot" || ptr.mode === "xform-scale" || ptr.mode === "xform-move") {
+              var hudStr = ptr.mode === "xform-rot"
+                ? (Math.round(tb.angle * 180 / Math.PI) + "°")
+                : (Math.round(tb.w) + "×" + Math.round(tb.h));
+              g.font = "600 10.5px 'JetBrains Mono', monospace";
+              var htw = g.measureText(hudStr).width + 12;
+              var hx = clamp(tcx - htw * 0.5, 6, Math.max(6, cw - htw - 6));
+              var hy = clamp(tcy - thPx * 0.5 - 26, 6, Math.max(6, ch - 24));
+              g.fillStyle = "rgba(10, 18, 34, 0.92)";
+              g.strokeStyle = "rgba(56, 189, 248, 0.7)";
+              g.lineWidth = 1;
+              g.fillRect(hx, hy, htw, 18);
+              g.strokeRect(hx + 0.5, hy + 0.5, htw - 1, 17);
+              g.fillStyle = "#e0f2fe";
+              g.textAlign = "center";
+              g.textBaseline = "middle";
+              g.fillText(hudStr, hx + htw * 0.5, hy + 9);
+            }
+            g.restore();
+          }
+
           // Hover pixel/brush outline
-          if (st.hoverX >= 0 && st.hoverY >= 0 && st.hoverX < st.w && st.hoverY < st.h && !ptr.spaceDown && st.tool !== "hand") {
+          if (st.showTools && st.hoverX >= 0 && st.hoverY >= 0 && st.hoverX < st.w && st.hoverY < st.h && !ptr.spaceDown && st.tool !== "hand" && !st.xform) {
             g.strokeStyle = "rgba(56,189,248,0.85)";
             g.lineWidth = 1;
             if ((st.tool === "brush" || st.tool === "eraser") && st.brushSize > 1) {
@@ -1251,12 +1614,24 @@
 
         function updateSelectionBar() {
           var el = root.querySelector("#aztvPasteBar");
-          if (el) el.classList.toggle("hidden", !st.paste);
+          if (el) {
+            var active = !!(st.paste || st.xform);
+            el.classList.toggle("hidden", !active);
+            var lbl = el.querySelector("span");
+            if (lbl) {
+              if (st.paste) {
+                lbl.textContent = T("Перетащи вставку", "Drag paste");
+              } else if (st.xform) {
+                lbl.textContent = T("ЛКМ — двигать · ПКМ — вращать · 8 точек — размер", "LMB move · RMB rotate · 8 pts resize");
+              }
+            }
+          }
           updateHoverReadout();
         }
 
         function doSave(afterFn) {
           if (st.saving || !st.loaded || !ctx.onSaveBytes) return;
+          if (st.xform) commitXform();
           if (st.paste) commitPaste();
           var targetFmt = (ext === ".gif" || ext === ".ico") ? "png" : ext.slice(1);
           st.saving = true;
@@ -1288,6 +1663,7 @@
 
         function doExport(fmt) {
           if (!st.loaded) return;
+          if (st.xform) commitXform();
           if (st.paste) commitPaste();
           var base = (ctx.path.split("/").pop() || "texture").replace(/\.[^.]+$/, "");
           encodeImageFormat(st.w, st.h, st.composite, fmt, fmt === "tga" ? { rle: true, bpp: hasTransparency(st.composite) ? 32 : 24 } : null)
@@ -1301,8 +1677,8 @@
           h = clamp(h | 0, 1, 4096);
           st.w = w; st.h = h;
           st.layers = [{ name: T("Фон", "Background"), visible: true, opacity: 1, pixels: new Uint8Array(w * h * 4) }];
-          st.activeLayer = 0; st.layerSeq = 1;
-          st.undo = []; st.redo = []; st.sel = null; st.paste = null;
+          st.activeLayer = 0;
+          st.undo = []; st.redo = []; st.sel = null; st.paste = null; st.xform = null;
           st.loaded = true; st.empty = false; st.error = "";
           st.showTools = true;
           st.tool = "brush";
@@ -1364,6 +1740,7 @@
               var nh = clamp(parseInt(rh.value, 10) || st.h, 1, 4096);
               var smooth = host.querySelector("#aztvRMode").value === "smooth";
               if (nw !== st.w || nh !== st.h) {
+                if (st.xform) commitXform();
                 if (st.paste) commitPaste();
                 pushUndo();
                 st.layers.forEach(function (l) {
@@ -1397,6 +1774,7 @@
               var cy = parseInt(host.querySelector("#aztvCy").value, 10) || 0;
               var cw = clamp(parseInt(host.querySelector("#aztvCw").value, 10) || st.w, 1, 4096);
               var ch = clamp(parseInt(host.querySelector("#aztvCh").value, 10) || st.h, 1, 4096);
+              if (st.xform) commitXform();
               if (st.paste) commitPaste();
               pushUndo();
               st.layers.forEach(function (l) { l.pixels = cropPixels(l.pixels, st.w, st.h, cx, cy, cw, ch); });
@@ -1682,16 +2060,35 @@
             this.classList.toggle("is-primary", st.showChecker);
             scheduleDraw();
           });
+          function syncLayersDom() {
+            var panel = root.querySelector("#aztvLayersPanel");
+            var btn = root.querySelector("#aztvToggleLayers");
+            if (panel) panel.classList.toggle("hidden", !st.showLayers);
+            if (btn) {
+              btn.classList.toggle("is-primary", st.showLayers);
+              btn.textContent = T("Слои", "Layers") + " (" + st.layers.length + ")";
+            }
+            if (st.showLayers) renderLayersList();
+            scheduleDraw();
+          }
+
           root.querySelector("#aztvToggleTools").addEventListener("click", function () {
             st.showTools = !st.showTools;
-            if (st.showTools && st.tool === "hand") st.tool = "brush";
+            if (!st.showTools) {
+              if (st.xform) commitXform();
+              if (st.paste) commitPaste();
+              if (st.tool !== "hand") st.lastPaintTool = st.tool;
+              st.tool = "hand";
+            } else {
+              if (st.tool === "hand") st.tool = st.lastPaintTool || "brush";
+            }
             renderShell();
             scheduleDraw();
           });
           root.querySelector("#aztvToggleLayers").addEventListener("click", function () {
+            st.layersAutoHidden = false;
             st.showLayers = !st.showLayers;
-            renderShell();
-            scheduleDraw();
+            syncLayersDom();
           });
           root.querySelector("#aztvZoomOut").addEventListener("click", function () { setZoomAt(st.zoom / 1.5); });
           root.querySelector("#aztvZoomIn").addEventListener("click", function () { setZoomAt(st.zoom * 1.5); });
@@ -1701,10 +2098,25 @@
           var tBtns = root.querySelectorAll("[data-tool]");
           for (var t = 0; t < tBtns.length; t++) {
             tBtns[t].addEventListener("click", function () {
-              st.tool = this.getAttribute("data-tool");
+              var nextTool = this.getAttribute("data-tool");
+              if (st.xform && nextTool !== "hand" && nextTool !== st.xform.shapeTool) {
+                commitXform();
+              }
+              st.tool = nextTool;
+              if (nextTool !== "hand") st.lastPaintTool = nextTool;
               renderShell();
               scheduleDraw();
             });
+          }
+
+          function syncLiveShapeStyle() {
+            if (!st.xform || st.xform.kind !== "shape") return;
+            st.xform.fillCol = (st.xform.shapeTool === "line" ? activeColor() : st.color1).slice();
+            st.xform.outCol = st.color2.slice();
+            st.xform.shapeMode = st.shapeMode;
+            st.xform.brushSize = st.brushSize;
+            syncXformCanvas();
+            scheduleDraw();
           }
 
           var col1 = root.querySelector("#aztvCol1");
@@ -1712,11 +2124,11 @@
           var alphaInp = root.querySelector("#aztvAlpha");
           if (col1) {
             col1.addEventListener("focus", function () { st.activeColorSlot = 0; col1.classList.add("is-active"); col2.classList.remove("is-active"); alphaInp.value = String(st.color1[3]); });
-            col1.addEventListener("input", function () { var rgb = hexToRgb(col1.value); st.color1[0] = rgb[0]; st.color1[1] = rgb[1]; st.color1[2] = rgb[2]; });
+            col1.addEventListener("input", function () { var rgb = hexToRgb(col1.value); st.color1[0] = rgb[0]; st.color1[1] = rgb[1]; st.color1[2] = rgb[2]; syncLiveShapeStyle(); });
           }
           if (col2) {
             col2.addEventListener("focus", function () { st.activeColorSlot = 1; col2.classList.add("is-active"); col1.classList.remove("is-active"); alphaInp.value = String(st.color2[3]); });
-            col2.addEventListener("input", function () { var rgb = hexToRgb(col2.value); st.color2[0] = rgb[0]; st.color2[1] = rgb[1]; st.color2[2] = rgb[2]; });
+            col2.addEventListener("input", function () { var rgb = hexToRgb(col2.value); st.color2[0] = rgb[0]; st.color2[1] = rgb[1]; st.color2[2] = rgb[2]; syncLiveShapeStyle(); });
           }
           var swapBtn = root.querySelector("#aztvSwapCol");
           if (swapBtn) swapBtn.addEventListener("click", function () {
@@ -1724,16 +2136,19 @@
             col1.value = rgbToHex(st.color1[0], st.color1[1], st.color1[2]);
             col2.value = rgbToHex(st.color2[0], st.color2[1], st.color2[2]);
             alphaInp.value = String(activeColor()[3]);
+            syncLiveShapeStyle();
           });
           if (alphaInp) alphaInp.addEventListener("input", function () {
             activeColor()[3] = clamp(parseInt(alphaInp.value, 10) || 0, 0, 255);
+            syncLiveShapeStyle();
           });
           var bSz = root.querySelector("#aztvBrushSz");
           if (bSz) bSz.addEventListener("input", function () {
             st.brushSize = clamp(parseInt(bSz.value, 10) || 1, 1, 64);
+            syncLiveShapeStyle();
           });
           var sm = root.querySelector("#aztvShapeMode");
-          if (sm) sm.addEventListener("change", function () { st.shapeMode = sm.value; });
+          if (sm) sm.addEventListener("change", function () { st.shapeMode = sm.value; syncLiveShapeStyle(); });
 
           var uBtn = root.querySelector("#aztvUndo"), rBtn = root.querySelector("#aztvRedo");
           if (uBtn) uBtn.addEventListener("click", doUndo);
@@ -1755,33 +2170,35 @@
           if (dlB) dlB.addEventListener("click", deleteSelection);
 
           var pOk = root.querySelector("#aztvPasteOk"), pCn = root.querySelector("#aztvPasteCancel");
-          if (pOk) pOk.addEventListener("click", commitPaste);
-          if (pCn) pCn.addEventListener("click", cancelPaste);
+          if (pOk) pOk.addEventListener("click", function () { if (st.xform) commitXform(); else commitPaste(); });
+          if (pCn) pCn.addEventListener("click", function () { if (st.xform) cancelXform(); else cancelPaste(); });
 
-          // Layers panel
-          if (st.showLayers) {
+          // Layers panel (always wired so responsive show/hide needs no shell rebuild)
+          if (root.querySelector("#aztvLayersPanel")) {
             renderLayersList();
             root.querySelector("#aztvLAdd").addEventListener("click", function () {
+              if (st.xform) commitXform();
               pushUndo();
-              st.layerSeq++;
               st.layers.splice(st.activeLayer + 1, 0, {
-                name: T("Слой ", "Layer ") + st.layerSeq,
+                name: nextLayerName(),
                 visible: true, opacity: 1, pixels: new Uint8Array(st.w * st.h * 4)
               });
               st.activeLayer++;
-              rebuildComposite(); setDirty(true); renderShell();
+              rebuildComposite(); setDirty(true); syncLayersDom();
             });
             root.querySelector("#aztvLDup").addEventListener("click", function () {
               var cur = activeLayerObj(); if (!cur) return;
+              if (st.xform) commitXform();
               pushUndo();
               st.layers.splice(st.activeLayer + 1, 0, {
                 name: cur.name + " copy", visible: cur.visible, opacity: cur.opacity, pixels: new Uint8Array(cur.pixels)
               });
               st.activeLayer++;
-              rebuildComposite(); setDirty(true); renderShell();
+              rebuildComposite(); setDirty(true); syncLayersDom();
             });
             root.querySelector("#aztvLUp").addEventListener("click", function () {
               if (st.activeLayer >= st.layers.length - 1) return;
+              if (st.xform) commitXform();
               pushUndo();
               var tmp = st.layers[st.activeLayer];
               st.layers[st.activeLayer] = st.layers[st.activeLayer + 1];
@@ -1791,6 +2208,7 @@
             });
             root.querySelector("#aztvLDn").addEventListener("click", function () {
               if (st.activeLayer <= 0) return;
+              if (st.xform) commitXform();
               pushUndo();
               var tmp = st.layers[st.activeLayer];
               st.layers[st.activeLayer] = st.layers[st.activeLayer - 1];
@@ -1800,10 +2218,11 @@
             });
             root.querySelector("#aztvLDel").addEventListener("click", function () {
               if (st.layers.length <= 1) return;
+              if (st.xform) commitXform();
               pushUndo();
               st.layers.splice(st.activeLayer, 1);
               st.activeLayer = clamp(st.activeLayer, 0, st.layers.length - 1);
-              rebuildComposite(); setDirty(true); renderShell();
+              rebuildComposite(); setDirty(true); syncLayersDom();
             });
             var lOp = root.querySelector("#aztvLayerOp");
             lOp.addEventListener("input", function () {
@@ -1822,6 +2241,7 @@
                 st.layers[idx].visible = !st.layers[idx].visible;
                 rebuildComposite(); setDirty(true); renderLayersList();
               } else {
+                if (st.xform && idx !== st.activeLayer) commitXform();
                 st.activeLayer = idx;
                 renderLayersList();
               }
@@ -1851,7 +2271,15 @@
           // Interactive canvas
           viewCanvas = root.querySelector("#aztvCanvas");
           viewCtx = viewCanvas.getContext("2d");
-          viewCanvas.style.cursor = st.tool === "hand" ? "grab" : (st.tool === "picker" ? "crosshair" : "crosshair");
+          viewCanvas.style.cursor = (!st.showTools || st.tool === "hand") ? "grab" : "crosshair";
+
+          viewCanvas.addEventListener("pointerenter", function () {
+            setCanvasSpotlightSuppressed(true);
+          });
+
+          viewCanvas.addEventListener("contextmenu", function (ev) {
+            if (activeTransformBox()) ev.preventDefault();
+          });
 
           viewCanvas.addEventListener("wheel", function (ev) {
             ev.preventDefault();
@@ -1865,8 +2293,104 @@
             viewCanvas.setPointerCapture(ev.pointerId);
             var p = clientToPixel(ev.clientX, ev.clientY);
 
-            if (ev.button === 1 || (ev.button === 0 && (st.tool === "hand" || ptr.spaceDown))) {
+            // Middle click or Space+LMB always pans
+            if (ev.button === 1 || (ev.button === 0 && ptr.spaceDown)) {
               ptr.mode = "pan";
+              ptr.moved = false;
+              ptr.commitOnRelease = false;
+              ptr.startClientX = ev.clientX; ptr.startClientY = ev.clientY;
+              ptr.startPanX = st.panX; ptr.startPanY = st.panY;
+              viewCanvas.style.cursor = "grabbing";
+              return;
+            }
+
+            // When Paint toolbar is OFF, never draw/edit — strictly view & pan
+            if (!st.showTools) {
+              if (ev.button === 0) {
+                ptr.mode = "pan";
+                ptr.moved = false;
+                ptr.commitOnRelease = false;
+                ptr.startClientX = ev.clientX; ptr.startClientY = ev.clientY;
+                ptr.startPanX = st.panX; ptr.startPanY = st.panY;
+                viewCanvas.style.cursor = "grabbing";
+              }
+              return;
+            }
+
+            // Active 8-point transform box (selection in Pan/View mode OR freshly created shape)
+            var tb = activeTransformBox();
+            if (tb) {
+              // 1. RMB inside box -> rotate
+              if (ev.button === 2 && isInsideXformBox(p.vx, p.vy)) {
+                ev.preventDefault();
+                var xfR = st.xform || liftSelectionToXform();
+                if (!xfR) return;
+                var scCx = st.panX + xfR.cx * st.zoom;
+                var scCy = st.panY + xfR.cy * st.zoom;
+                ptr.mode = "xform-rot";
+                ptr.moved = false;
+                ptr.xfStartAngle = xfR.angle;
+                ptr.xfStartPtrAngle = Math.atan2(p.vy - scCy, p.vx - scCx);
+                viewCanvas.style.cursor = "grabbing";
+                scheduleDraw();
+                return;
+              }
+              if (ev.button === 0) {
+                // 2. LMB on any of the 8 handles -> scale
+                var hHit = hitTestXformHandle(p.vx, p.vy);
+                if (hHit) {
+                  var xfS = st.xform || liftSelectionToXform();
+                  if (!xfS) return;
+                  var cs = Math.cos(xfS.angle), sn = Math.sin(xfS.angle);
+                  var oppLx = hHit.fx !== 0 ? (-hHit.fx * xfS.w * 0.5) : 0;
+                  var oppLy = hHit.fy !== 0 ? (-hHit.fy * xfS.h * 0.5) : 0;
+                  ptr.mode = "xform-scale";
+                  ptr.moved = false;
+                  ptr.xfDir = hHit.dir;
+                  ptr.xfFx = hHit.fx;
+                  ptr.xfFy = hHit.fy;
+                  ptr.xfStartW = xfS.w;
+                  ptr.xfStartH = xfS.h;
+                  ptr.xfAnchorWx = xfS.cx + oppLx * cs - oppLy * sn;
+                  ptr.xfAnchorWy = xfS.cy + oppLx * sn + oppLy * cs;
+                  viewCanvas.style.cursor = hHit.cursor;
+                  scheduleDraw();
+                  return;
+                }
+                // 3. LMB inside box -> move
+                if (isInsideXformBox(p.vx, p.vy)) {
+                  var xfM = st.xform || liftSelectionToXform();
+                  if (!xfM) return;
+                  ptr.mode = "xform-move";
+                  ptr.moved = false;
+                  ptr.startClientX = ev.clientX;
+                  ptr.startClientY = ev.clientY;
+                  ptr.xfStartCx = xfM.cx;
+                  ptr.xfStartCy = xfM.cy;
+                  viewCanvas.style.cursor = "move";
+                  scheduleDraw();
+                  return;
+                }
+                // 4. LMB outside box:
+                //    - in Pan/View mode: drag pans, plain click commits active xform
+                //    - in Shape/other mode: commits current xform and proceeds with tool!
+                if (st.tool === "hand") {
+                  ptr.mode = "pan";
+                  ptr.moved = false;
+                  ptr.commitOnRelease = !!st.xform;
+                  ptr.startClientX = ev.clientX; ptr.startClientY = ev.clientY;
+                  ptr.startPanX = st.panX; ptr.startPanY = st.panY;
+                  viewCanvas.style.cursor = "grabbing";
+                  return;
+                }
+                if (st.xform) commitXform();
+              }
+            }
+
+            if (ev.button === 0 && st.tool === "hand") {
+              ptr.mode = "pan";
+              ptr.moved = false;
+              ptr.commitOnRelease = false;
               ptr.startClientX = ev.clientX; ptr.startClientY = ev.clientY;
               ptr.startPanX = st.panX; ptr.startPanY = st.panY;
               viewCanvas.style.cursor = "grabbing";
@@ -1933,14 +2457,68 @@
           });
 
           viewCanvas.addEventListener("pointermove", function (ev) {
+            setCanvasSpotlightSuppressed(true);
             var p = clientToPixel(ev.clientX, ev.clientY);
             var hoverChanged = p.x !== st.hoverX || p.y !== st.hoverY;
             st.hoverX = p.x; st.hoverY = p.y;
             if (hoverChanged) updateHoverReadout();
 
             if (ptr.mode === "pan") {
+              if (!ptr.moved && (Math.abs(ev.clientX - ptr.startClientX) >= 3 || Math.abs(ev.clientY - ptr.startClientY) >= 3)) {
+                ptr.moved = true;
+              }
               st.panX = ptr.startPanX + (ev.clientX - ptr.startClientX);
               st.panY = ptr.startPanY + (ev.clientY - ptr.startClientY);
+              scheduleDraw();
+            } else if (ptr.mode === "xform-move" && st.xform) {
+              ptr.moved = true;
+              var ncx = ptr.xfStartCx + (ev.clientX - ptr.startClientX) / st.zoom;
+              var ncy = ptr.xfStartCy + (ev.clientY - ptr.startClientY) / st.zoom;
+              if (Math.abs(st.xform.angle) < 0.001) {
+                var hw = st.xform.w * 0.5, hh = st.xform.h * 0.5;
+                ncx = Math.round(ncx - hw) + hw;
+                ncy = Math.round(ncy - hh) + hh;
+              }
+              st.xform.cx = ncx;
+              st.xform.cy = ncy;
+              scheduleDraw();
+            } else if (ptr.mode === "xform-rot" && st.xform) {
+              ptr.moved = true;
+              var scCx = st.panX + st.xform.cx * st.zoom;
+              var scCy = st.panY + st.xform.cy * st.zoom;
+              var ang = Math.atan2(p.vy - scCy, p.vx - scCx);
+              var nextA = ptr.xfStartAngle + (ang - ptr.xfStartPtrAngle);
+              if (ev.shiftKey) {
+                var step15 = Math.PI / 12;
+                nextA = Math.round(nextA / step15) * step15;
+              }
+              st.xform.angle = nextA;
+              scheduleDraw();
+            } else if (ptr.mode === "xform-scale" && st.xform) {
+              ptr.moved = true;
+              var xf = st.xform;
+              var wx = (p.vx - st.panX) / st.zoom;
+              var wy = (p.vy - st.panY) / st.zoom;
+              var cs = Math.cos(xf.angle), sn = Math.sin(xf.angle);
+              var dx = wx - ptr.xfAnchorWx;
+              var dy = wy - ptr.xfAnchorWy;
+              var projX = dx * cs + dy * sn;
+              var projY = -dx * sn + dy * cs;
+              var nw = ptr.xfFx !== 0 ? Math.max(1, projX * ptr.xfFx) : ptr.xfStartW;
+              var nh = ptr.xfFy !== 0 ? Math.max(1, projY * ptr.xfFy) : ptr.xfStartH;
+              if (ev.shiftKey && ptr.xfFx !== 0 && ptr.xfFy !== 0) {
+                var aspect = ptr.xfStartW / Math.max(1, ptr.xfStartH);
+                if (nw / Math.max(1, nh) > aspect) nh = Math.max(1, nw / aspect);
+                else nw = Math.max(1, nh * aspect);
+              }
+              if (Math.abs(xf.angle) < 0.001) { nw = Math.max(1, Math.round(nw)); nh = Math.max(1, Math.round(nh)); }
+              var offX = ptr.xfFx !== 0 ? (ptr.xfFx * nw * 0.5) : 0;
+              var offY = ptr.xfFy !== 0 ? (ptr.xfFy * nh * 0.5) : 0;
+              xf.w = nw;
+              xf.h = nh;
+              xf.cx = ptr.xfAnchorWx + offX * cs - offY * sn;
+              xf.cy = ptr.xfAnchorWy + offX * sn + offY * cs;
+              if (xf.kind === "shape") syncXformCanvas();
               scheduleDraw();
             } else if (ptr.mode === "paint") {
               var layer = activeLayerObj();
@@ -1963,43 +2541,72 @@
               st.paste.x = p.x - ptr.pasteOffX;
               st.paste.y = p.y - ptr.pasteOffY;
               scheduleDraw();
-            } else if (hoverChanged && st.tool !== "hand") {
-              scheduleDraw();
+            } else {
+              // Hover cursor feedback for active 8-point transform box
+              var tbH = activeTransformBox();
+              if (tbH && !ptr.spaceDown) {
+                var hh = hitTestXformHandle(p.vx, p.vy);
+                if (hh) viewCanvas.style.cursor = hh.cursor;
+                else if (isInsideXformBox(p.vx, p.vy)) viewCanvas.style.cursor = "move";
+                else viewCanvas.style.cursor = (!st.showTools || st.tool === "hand") ? "grab" : "crosshair";
+              } else {
+                viewCanvas.style.cursor = (!st.showTools || st.tool === "hand" || ptr.spaceDown) ? "grab" : "crosshair";
+              }
+              if (hoverChanged && st.showTools && st.tool !== "hand" && !st.xform) {
+                scheduleDraw();
+              }
             }
           });
 
           function endPointer() {
             if (!ptr.mode) return;
             var m = ptr.mode;
+            var wasMoved = ptr.moved;
+            var shouldCommit = ptr.commitOnRelease;
             ptr.mode = null;
-            viewCanvas.style.cursor = (st.tool === "hand" || ptr.spaceDown) ? "grab" : "crosshair";
+            ptr.moved = false;
+            ptr.commitOnRelease = false;
+            viewCanvas.style.cursor = (!st.showTools || st.tool === "hand" || ptr.spaceDown) ? "grab" : "crosshair";
+            if (m === "pan" && !wasMoved && shouldCommit && st.xform) {
+              commitXform();
+              return;
+            }
+            if (m === "xform-move" || m === "xform-scale" || m === "xform-rot") {
+              scheduleDraw();
+              return;
+            }
             if (m === "shape") {
-              var layer = activeLayerObj();
-              if (layer) {
-                pushUndo();
-                if (st.tool === "line") {
-                  strokeLine(layer, ptr.shapeX0, ptr.shapeY0, ptr.shapeX1, ptr.shapeY1, activeColor(), st.brushSize, false);
-                } else if (st.tool === "rect") {
-                  rasterRect(layer, ptr.shapeX0, ptr.shapeY0, ptr.shapeX1, ptr.shapeY1, st.color1, st.color2, st.shapeMode, st.brushSize);
-                } else if (st.tool === "ellipse") {
-                  rasterEllipse(layer, ptr.shapeX0, ptr.shapeY0, ptr.shapeX1, ptr.shapeY1, st.color1, st.color2, st.shapeMode, st.brushSize);
-                }
-                rebuildComposite(); setDirty(true);
-              }
+              createShapeXform(st.tool, ptr.shapeX0, ptr.shapeY0, ptr.shapeX1, ptr.shapeY1);
             }
           }
           viewCanvas.addEventListener("pointerup", endPointer);
           viewCanvas.addEventListener("pointercancel", endPointer);
           viewCanvas.addEventListener("pointerleave", function () {
+            setCanvasSpotlightSuppressed(false);
             st.hoverX = -1; st.hoverY = -1;
             updateHoverReadout();
             scheduleDraw();
           });
 
+          var lastRootW = 0;
           function syncWideClass() {
             var w = root.clientWidth || box.clientWidth || 0;
             if (w <= 0) return;
             root.classList.toggle("is-wide", w >= 860);
+            if (w < 640 && (lastRootW === 0 || lastRootW >= 640 || w < 460)) {
+              if (st.showLayers) {
+                st.showLayers = false;
+                st.layersAutoHidden = true;
+                syncLayersDom();
+              }
+            } else if (w >= 680) {
+              if (st.layersAutoHidden && !st.showLayers) {
+                st.showLayers = true;
+                st.layersAutoHidden = false;
+                syncLayersDom();
+              }
+            }
+            lastRootW = w;
           }
           syncWideClass();
           if (typeof ResizeObserver !== "undefined") {
@@ -2066,10 +2673,37 @@
           if (mod && (code === "KeyV" || ev.key === "v" || ev.key === "V") && st.clipboard) {
             ev.preventDefault(); ev.stopPropagation(); startPaste(); return;
           }
-          if ((code === "Delete" || ev.key === "Delete") && st.sel) { ev.preventDefault(); deleteSelection(); return; }
-          if ((code === "Enter" || ev.key === "Enter") && st.paste) { ev.preventDefault(); commitPaste(); return; }
+          if ((code === "Delete" || ev.key === "Delete") && (st.xform || st.sel)) {
+            ev.preventDefault();
+            if (st.xform) {
+              if (st.xform.kind === "selection") {
+                var origPx = st.xform.origLayerPixels;
+                var lDel = activeLayerObj();
+                var cutPx = lDel ? new Uint8Array(lDel.pixels) : null;
+                st.xform = null;
+                if (lDel && origPx && cutPx) {
+                  lDel.pixels.set(origPx);
+                  pushUndo();
+                  lDel.pixels.set(cutPx);
+                  rebuildComposite(); setDirty(true);
+                }
+                updateSelectionBar();
+              } else {
+                cancelXform();
+              }
+            } else {
+              deleteSelection();
+            }
+            return;
+          }
+          if ((code === "Enter" || ev.key === "Enter") && (st.xform || st.paste)) {
+            ev.preventDefault();
+            if (st.xform) commitXform(); else commitPaste();
+            return;
+          }
           if (code === "Escape" || ev.key === "Escape") {
             if (st.modal) { openModal(null); return; }
+            if (st.xform) { cancelXform(); return; }
             if (st.paste) { cancelPaste(); return; }
             if (st.sel) { st.sel = null; updateHoverReadout(); scheduleDraw(); return; }
           }
@@ -2085,8 +2719,13 @@
             KeyI: "picker", KeyM: "select", KeyL: "line", KeyR: "rect", KeyO: "ellipse"
           };
           if (codeMap[code]) {
-            st.tool = codeMap[code];
-            if (st.tool !== "hand") st.showTools = true;
+            var nextT = codeMap[code];
+            if (st.xform && nextT !== "hand" && nextT !== st.xform.shapeTool) commitXform();
+            st.tool = nextT;
+            if (st.tool !== "hand") {
+              st.lastPaintTool = st.tool;
+              st.showTools = true;
+            }
             renderShell();
             return;
           }
@@ -2136,8 +2775,10 @@
         return {
           onI18n: function () { renderShell(); scheduleDraw(); },
           onActivate: function () { syncWideClass(); scheduleDraw(); },
+          onDeactivate: function () { setCanvasSpotlightSuppressed(false); },
           dispose: function () {
             disposed = true;
+            setCanvasSpotlightSuppressed(false);
             if (rafId) cancelAnimationFrame(rafId);
             if (resizeObs) { try { resizeObs.disconnect(); } catch (_) {} }
             document.removeEventListener("click", onDocClick);

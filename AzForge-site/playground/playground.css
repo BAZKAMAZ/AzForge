@@ -1866,10 +1866,13 @@ body[data-theme="light"] .pg-log-drawer {
   cursor: none;
 }
 
-/* Suppress Aurora cursor spotlight while pointer is inside the game viewport */
+/* Suppress Aurora cursor spotlight while pointer is inside the game viewport or image canvas */
 body.in-game-viewport .az-dots-spot,
 body.in-game-viewport .az-ambient-spot,
-body.in-game-viewport .pg-viewport-pane .az-specular {
+body.in-game-viewport .pg-viewport-pane .az-specular,
+body.in-canvas-surface .az-dots-spot,
+body.in-canvas-surface .az-ambient-spot,
+body.in-canvas-surface .az-glass-card .az-specular {
   opacity: 0 !important;
 }
 
