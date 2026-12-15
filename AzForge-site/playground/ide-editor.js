@@ -2123,7 +2123,7 @@
     }
     var path = isGameTab(tabId) ? gameRelOf(tabId) : tabId;
     var ext = FS() ? FS().extOf(path) : "";
-    if (ext !== ".txt" && ext !== ".cfg" && ext !== ".ini" && ext !== ".scr" && ext !== ".script") {
+    if (ext !== ".txt" && ext !== ".cfg" && ext !== ".ini" && ext !== ".scr" && ext !== ".script" && ext !== ".mis") {
       return null;
     }
     var txt = "";
@@ -2145,7 +2145,7 @@
     }
     var rawPath = isGameTab(tabId) ? gameRelOf(tabId) : tabId;
     var ext = FS() ? FS().extOf(rawPath) : "";
-    if (ext !== ".txt" && ext !== ".cfg" && ext !== ".ini" && ext !== ".scr" && ext !== ".script") {
+    if (ext !== ".txt" && ext !== ".cfg" && ext !== ".ini" && ext !== ".scr" && ext !== ".script" && ext !== ".mis") {
       return null;
     }
     var tk = (typeof window.AzCustomEditors.detectTextKind === "function")
@@ -3508,6 +3508,8 @@
     getBottomTab: function () { return state.bottomTab; },
     setBottomTab: setBottomTab,
     openGameFile: openGameFile,
+    reloadGameTab: reloadGameTab,
+    openRelativeAsset: openRelativeAsset,
     setSidebarMode: setSidebarMode,
     getMonaco: function () { return state.monaco; },
     getEditor: function () { return state.editor; }

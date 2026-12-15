@@ -1,7 +1,7 @@
 /* ==========================================================================
    Structured viewer & editor for Azangara .sav and .dat binary files:
      - scores.dat       (AST\0, v2, 12 B header + N * 0x8C entries)
-     - packs.sav        (PSF\0, v1, 16 B header + N * 0x100 level IDs)
+     - packs.sav        (PSF\0, v1, 16 B header + N * 0x100 castle IDs)
      - saves/save*.sav  (ASF,   v1, 0x770 header + opaque body + optional AMODSAVE trailer)
    ========================================================================== */
 (function (root, factory) {
@@ -62,6 +62,7 @@
   ];
 
   var HEX_PAGE_SIZE = 2048;
+  var MAX_UNDO_STEPS = 80;
 
   /* ---------- Lossless CP1251 / Fixed-String Helpers ---------- */
   var cp1251Dec = null;
@@ -92,7 +93,6 @@
         if (cp !== 0xFFFD && cp1251Rev[cp] === undefined) cp1251Rev[cp] = 128 + j;
       }
     } else {
-      // Minimal Cyrillic fallback if runtime lacks windows-1251 ICU data
       for (var k = 0; k < 64; k++) cp1251Rev[0x0410 + k] = 0xC0 + k;
       cp1251Rev[0x0401] = 0xA8;
       cp1251Rev[0x0451] = 0xB8;
@@ -155,6 +155,14 @@
     var copy = new Uint8Array(s.length);
     copy.set(s);
     return copy;
+  }
+
+  function bytesEqual(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
   }
 
   function matchBytes(u8, off, seq) {
@@ -658,6 +666,9 @@
   }
 
   function isRu(win) {
+    if (win.AF && typeof win.AF.getLang === "function") {
+      return win.AF.getLang() === "ru";
+    }
     if (win.AzI18n && typeof win.AzI18n.getLang === "function") {
       return win.AzI18n.getLang() === "ru";
     }
@@ -682,16 +693,34 @@
       },
       render: function (box, ctx) {
         var fmtBytes = ctx.formatBytes || formatBytesFallback;
-        var doc = parseAny(ctx.bytes);
+        var initialBytes = cloneSlice(toU8(ctx.bytes), 0, toU8(ctx.bytes).length);
+        var savedBytes = initialBytes;
+        var doc = parseAny(initialBytes);
+        var undoStack = [];
+        var redoStack = [];
+        var lastCoalesceKey = "";
+        var lastCoalesceAt = 0;
+
         var ui = {
           tab: (doc.format === "unknown") ? "hex" : "editor",
           dirty: false,
           saving: false,
           scoreCastle: "__all__",
+          customCastles: [],
           scoreQuery: "",
           scoreFilledOnly: false,
+          activeScoreIdx: -1,
           packQuery: "",
           packNewId: "",
+          packShowAll: false,
+          packCreateOpen: false,
+          packNewFile: "",
+          packNewNumId: 2,
+          packNewName: "",
+          packNewMenu: "",
+          packNewPreview: "textures/menu/newgame.jpg",
+          packNewCreateMenu: true,
+          activePackIdx: -1,
           syncSaveLevel: true,
           hexOffset: 0,
           expandedModIdx: -1
@@ -702,8 +731,190 @@
         box.innerHTML = "";
         box.appendChild(root);
 
+        /* ----- Floating Combobox Popover (shared by scores LEVEL/filter & packs ID) ----- */
+        var popEl = null;
+        var popState = null; // { anchor, items, activeIdx, onSelect }
+
+        function closeComboPop() {
+          if (popEl && popEl.parentNode) popEl.parentNode.removeChild(popEl);
+          popEl = null;
+          popState = null;
+        }
+
+        function positionComboPop(anchor) {
+          if (!popEl || !anchor) return;
+          var r = anchor.getBoundingClientRect();
+          var vw = window.innerWidth || 1024;
+          var vh = window.innerHeight || 768;
+          var minW = Math.max(190, Math.round(r.width));
+          var maxW = Math.min(360, vw - 16);
+          popEl.style.minWidth = minW + "px";
+          popEl.style.maxWidth = maxW + "px";
+          var popH = Math.min(260, popEl.scrollHeight || 220);
+          var spaceBelow = vh - r.bottom - 10;
+          var spaceAbove = r.top - 10;
+          var top = (spaceBelow >= Math.min(popH, 160) || spaceBelow >= spaceAbove)
+            ? (r.bottom + 3)
+            : Math.max(8, r.top - popH - 3);
+          var left = Math.min(Math.max(8, r.left), Math.max(8, vw - Math.min(maxW, Math.max(minW, popEl.offsetWidth || minW)) - 8));
+          popEl.style.left = Math.round(left) + "px";
+          popEl.style.top = Math.round(top) + "px";
+          popEl.style.maxHeight = Math.max(110, Math.min(260, (top > r.top ? spaceBelow : spaceAbove) - 4)) + "px";
+        }
+
+        function openComboPop(anchor, items, currentValue, onSelect) {
+          closeComboPop();
+          if (!items || !items.length || !anchor) return;
+          popEl = document.createElement("div");
+          popEl.className = "azce-combo-pop";
+          var activeIdx = -1;
+          var curLow = String(currentValue == null ? "" : currentValue).toLowerCase();
+          for (var i = 0; i < items.length; i++) {
+            var it = items[i];
+            var isCur = String(it.value).toLowerCase() === curLow;
+            if (isCur && activeIdx === -1) activeIdx = i;
+            var btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "azce-combo-opt" + (isCur ? " is-selected" : "") + (it.isAction ? " is-action" : "");
+            btn.setAttribute("data-pop-idx", String(i));
+            var swatch = it.color ? ('<span class="azce-combo-dot" style="background:' + escHtml(it.color) + '"></span>') : "";
+            var sub = it.meta ? ('<span class="azce-combo-meta">' + escHtml(it.meta) + "</span>") : "";
+            var chk = isCur ? '<span class="azce-combo-chk">✓</span>' : "";
+            btn.innerHTML =
+              swatch +
+              '<span class="azce-combo-main">' + escHtml(it.display != null ? it.display : it.value) + "</span>" +
+              sub + chk;
+            (function (item) {
+              btn.addEventListener("mousedown", function (ev) {
+                ev.preventDefault(); // prevent input blur before selection
+                closeComboPop();
+                onSelect(item);
+              });
+            })(it);
+            popEl.appendChild(btn);
+          }
+          document.body.appendChild(popEl);
+          popState = { anchor: anchor, items: items, activeIdx: activeIdx, onSelect: onSelect };
+          positionComboPop(anchor);
+          if (activeIdx >= 0) {
+            var selNode = popEl.querySelector('[data-pop-idx="' + activeIdx + '"]');
+            if (selNode && selNode.scrollIntoView) {
+              try { selNode.scrollIntoView({ block: "nearest" }); } catch (_) {}
+            }
+          }
+        }
+
+        function handleComboNavKey(ev) {
+          if (!popEl || !popState || !popState.items.length) return false;
+          if (ev.key === "Escape") {
+            ev.preventDefault();
+            closeComboPop();
+            return true;
+          }
+          if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+            ev.preventDefault();
+            var dir = ev.key === "ArrowDown" ? 1 : -1;
+            var n = popState.items.length;
+            var next = popState.activeIdx < 0 ? (dir > 0 ? 0 : n - 1) : ((popState.activeIdx + dir + n) % n);
+            popState.activeIdx = next;
+            var opts = popEl.querySelectorAll(".azce-combo-opt");
+            for (var i = 0; i < opts.length; i++) {
+              opts[i].classList.toggle("is-hi", i === next);
+            }
+            if (opts[next] && opts[next].scrollIntoView) {
+              try { opts[next].scrollIntoView({ block: "nearest" }); } catch (_) {}
+            }
+            return true;
+          }
+          if (ev.key === "Enter" && popState.activeIdx >= 0 && popState.items[popState.activeIdx]) {
+            ev.preventDefault();
+            var chosen = popState.items[popState.activeIdx];
+            var cb = popState.onSelect;
+            closeComboPop();
+            cb(chosen);
+            return true;
+          }
+          return false;
+        }
+
+        function onDocPointerDown(ev) {
+          if (!popEl) return;
+          if (popEl.contains(ev.target)) return;
+          if (popState && popState.anchor && popState.anchor.contains(ev.target)) return;
+          closeComboPop();
+        }
+        document.addEventListener("mousedown", onDocPointerDown, true);
+
         function currentBytes() {
           return serializeAny(doc);
+        }
+
+        function getScrollContainer() {
+          return root.querySelector("#azceScoreTableWrap") ||
+                 root.querySelector("#azcePackTableWrap") ||
+                 root.querySelector("#azceBody");
+        }
+
+        function syncUndoButtons() {
+          var bU = root.querySelector("#azceBtnUndo");
+          if (bU) bU.disabled = !undoStack.length;
+          var bR = root.querySelector("#azceBtnRedo");
+          if (bR) bR.disabled = !redoStack.length;
+        }
+
+        function pushUndo(coalesceKey) {
+          var now = Date.now();
+          if (coalesceKey && coalesceKey === lastCoalesceKey && (now - lastCoalesceAt) < 650) {
+            lastCoalesceAt = now;
+            return;
+          }
+          undoStack.push({
+            bytes: currentBytes(),
+            scoreCastle: ui.scoreCastle,
+            packShowAll: ui.packShowAll
+          });
+          if (undoStack.length > MAX_UNDO_STEPS) undoStack.shift();
+          redoStack.length = 0;
+          lastCoalesceKey = coalesceKey || "";
+          lastCoalesceAt = now;
+          syncUndoButtons();
+        }
+
+        function flushUndoCoalesce() {
+          lastCoalesceKey = "";
+        }
+
+        function applySnapshot(snap) {
+          closeComboPop();
+          var prevSc = getScrollContainer();
+          var oldScrollTop = prevSc ? prevSc.scrollTop : 0;
+          doc = parseAny(snap.bytes);
+          ui.dirty = !bytesEqual(snap.bytes, savedBytes);
+          if (typeof ctx.onDirtyChange === "function") ctx.onDirtyChange(ui.dirty);
+          lastCoalesceKey = "";
+          renderAll();
+          var nextSc = getScrollContainer();
+          if (nextSc) nextSc.scrollTop = oldScrollTop;
+        }
+
+        function doUndo() {
+          if (!undoStack.length) return;
+          redoStack.push({
+            bytes: currentBytes(),
+            scoreCastle: ui.scoreCastle,
+            packShowAll: ui.packShowAll
+          });
+          applySnapshot(undoStack.pop());
+        }
+
+        function doRedo() {
+          if (!redoStack.length) return;
+          undoStack.push({
+            bytes: currentBytes(),
+            scoreCastle: ui.scoreCastle,
+            packShowAll: ui.packShowAll
+          });
+          applySnapshot(redoStack.pop());
         }
 
         function setDirty(flag) {
@@ -723,54 +934,107 @@
             var b = currentBytes();
             szEl.textContent = fmtBytes(b.length) + " (" + b.length + " " + T("Б", "B") + ")";
           }
+          syncUndoButtons();
         }
 
         function doSave() {
-          if (ui.saving || !ctx.onSaveBytes) return;
+          if (ui.saving || !ctx.onSaveBytes) return Promise.resolve(false);
           ui.saving = true;
           setDirty(ui.dirty);
           var outBytes = currentBytes();
-          Promise.resolve(ctx.onSaveBytes(outBytes)).then(function () {
+          return Promise.resolve(ctx.onSaveBytes(outBytes)).then(function () {
             ui.saving = false;
             doc = parseAny(outBytes);
+            savedBytes = cloneSlice(outBytes, 0, outBytes.length);
             ctx.bytes = outBytes;
             if (ctx.source === "memfs") {
               ctx.edited = true;
               ctx.hasOriginal = true;
             }
             ui.dirty = false;
+            flushUndoCoalesce();
             if (typeof ctx.onDirtyChange === "function") ctx.onDirtyChange(false);
             if (typeof ctx.notify === "function") {
+              var extra = isGameRunning() && (doc.format === "scores" || doc.format === "packs")
+                ? T(" · перезапусти игру для применения", " · restart game to apply")
+                : "";
               ctx.notify(
                 ctx.source === "memfs" ? T("Записано в MEMFS", "Saved to MEMFS") : T("Файл сохранён", "File saved"),
-                ctx.path + " (" + fmtBytes(outBytes.length) + ")",
+                ctx.path + " (" + fmtBytes(outBytes.length) + ")" + extra,
                 "ok"
               );
             }
+            var prevSc = getScrollContainer();
+            var keepScroll = prevSc ? prevSc.scrollTop : 0;
             renderAll();
+            var nextSc = getScrollContainer();
+            if (nextSc) nextSc.scrollTop = keepScroll;
+            return true;
           }, function (err) {
             ui.saving = false;
             setDirty(ui.dirty);
             if (typeof ctx.notify === "function") {
               ctx.notify(T("Ошибка сохранения", "Save failed"), String((err && err.message) || err), "err");
             }
+            return false;
           });
         }
 
+        function isGameRunning() {
+          return !!(win.AzPlaygroundRuntime && typeof win.AzPlaygroundRuntime.isGameRunning === "function" && win.AzPlaygroundRuntime.isGameRunning());
+        }
+
+        function syncRuntimeNotice() {
+          var bar = root.querySelector("#azceRuntimeNotice");
+          if (!bar) return;
+          var show = isGameRunning() && (doc.format === "scores" || doc.format === "packs");
+          bar.classList.toggle("hidden", !show);
+        }
+
+        function onRuntimeState() {
+          syncRuntimeNotice();
+        }
+        win.addEventListener("az-runtime-state", onRuntimeState);
+
+        function isSearchOrAuxInput(el) {
+          if (!el || !el.id) return false;
+          return el.id === "azceScoreSearch" ||
+                 el.id === "azcePackSearch" ||
+                 el.id === "azcePackNewId" ||
+                 el.id === "azceScoreCastleInput" ||
+                 el.id === "azceHexGoto" ||
+                 (el.closest && !!el.closest("#azcePackCreateForm"));
+        }
+
         function onKeyDown(ev) {
-          if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && (ev.code === "KeyS" || ev.key === "s" || ev.key === "S")) {
-            if (win.AzCustomEditors && win.AzCustomEditors.isActiveBox) {
-              if (!win.AzCustomEditors.isActiveBox(box)) return;
-            } else if (!box.contains(document.activeElement) && document.activeElement !== document.body) {
-              return;
-            }
+          if (!(ev.ctrlKey || ev.metaKey) || ev.altKey) return;
+          if (win.AzCustomEditors && win.AzCustomEditors.isActiveBox) {
+            if (!win.AzCustomEditors.isActiveBox(box)) return;
+          } else if (!box.contains(document.activeElement) && document.activeElement !== document.body) {
+            return;
+          }
+          if (ev.code === "KeyS" || ev.key === "s" || ev.key === "S") {
             ev.preventDefault();
             if (ui.dirty) doSave();
+            return;
+          }
+          if (isSearchOrAuxInput(document.activeElement)) return;
+          if (ev.code === "KeyZ" && !ev.shiftKey) {
+            if (undoStack.length) {
+              ev.preventDefault();
+              doUndo();
+            }
+          } else if (ev.code === "KeyY" || (ev.code === "KeyZ" && ev.shiftKey)) {
+            if (redoStack.length) {
+              ev.preventDefault();
+              doRedo();
+            }
           }
         }
         document.addEventListener("keydown", onKeyDown);
 
         function jumpToHex(off) {
+          closeComboPop();
           ui.tab = "hex";
           ui.hexOffset = Math.max(0, off & ~0xF);
           renderAll();
@@ -794,6 +1058,13 @@
           return '<span class="azce-io-chip">' + escHtml(parts.join(" · ")) + "</span>";
         }
 
+        function discoverPacksList() {
+          if (win.AzPackCodec && typeof win.AzPackCodec.discoverPacks === "function") {
+            return win.AzPackCodec.discoverPacks(win);
+          }
+          return [];
+        }
+
         function statsHtml() {
           if (doc.format === "scores") {
             var filled = 0;
@@ -809,9 +1080,12 @@
             );
           }
           if (doc.format === "packs") {
+            var packs = discoverPacksList();
+            var curPk = packs[doc.currentPack];
+            var pkLabel = curPk ? ("#" + doc.currentPack + " " + curPk.name) : ("#" + doc.currentPack);
             return (
-              "<span>" + escHtml(T("Пак:", "Pack:")) + " <strong>#" + doc.currentPack + "</strong></span>" +
-              "<span>" + escHtml(T("Открыто:", "Unlocked:")) + " <strong>" + doc.levels.length + "</strong></span>"
+              "<span>" + escHtml(T("Пак:", "Pack:")) + " <strong>" + escHtml(pkLabel) + "</strong></span>" +
+              "<span>" + escHtml(T("Всего ID:", "Total IDs:")) + " <strong>" + doc.levels.length + "</strong></span>"
             );
           }
           if (doc.format === "save") {
@@ -823,6 +1097,11 @@
             );
           }
           return "";
+        }
+
+        function updateHeaderStats() {
+          var statsEl = root.querySelector(".azce-stats");
+          if (statsEl) statsEl.innerHTML = statsHtml();
         }
 
         function renderHeaderHtml(byteLen) {
@@ -841,7 +1120,9 @@
               '<button type="button" class="azce-btn ' + (ui.dirty ? "is-dirty" : "is-primary") + '" id="azceBtnSave"' +
                 (ui.dirty && !ui.saving ? "" : " disabled") + ' title="Ctrl+S">' +
                 escHtml(ui.dirty ? T("Сохранить *", "Save *") : T("Сохранить", "Save")) +
-              "</button>";
+              "</button>" +
+              '<button type="button" class="azce-btn azce-btn-icon" id="azceBtnUndo"' + (undoStack.length ? "" : " disabled") + ' title="' + escHtml(T("Отменить (Ctrl+Z)", "Undo (Ctrl+Z)")) + '">↶</button>' +
+              '<button type="button" class="azce-btn azce-btn-icon" id="azceBtnRedo"' + (redoStack.length ? "" : " disabled") + ' title="' + escHtml(T("Повторить (Ctrl+Y)", "Redo (Ctrl+Y)")) + '">↷</button>';
           }
           if (ctx.onReload) {
             actions +=
@@ -882,6 +1163,19 @@
             ? ("<span>·</span><span>" + escHtml(ctx.mountPath) + "</span>")
             : "";
 
+          var runtimeNoticeHtml = "";
+          if (doc.format === "scores" || doc.format === "packs") {
+            var fileLabel = doc.format === "scores" ? "scores.dat" : "packs.sav";
+            runtimeNoticeHtml =
+              '<div class="azce-runtime-bar' + (isGameRunning() ? "" : " hidden") + '" id="azceRuntimeNotice">' +
+                "<span>" + escHtml(T(
+                  "Игра загружает " + fileLabel + " один раз при запуске. Сохранённые правки защищены от перезаписи при выходе — нажми «Перезапустить игру», чтобы применить их сейчас.",
+                  "The game loads " + fileLabel + " once at startup. Saved edits are protected from overwrite on quit — click Restart game to apply them now."
+                )) + "</span>" +
+                '<button type="button" class="azce-btn is-primary" id="azceBtnRestartGame">↻ ' + escHtml(T("Перезапустить игру", "Restart game")) + "</button>" +
+              "</div>";
+          }
+
           return (
             '<div class="azce-head">' +
               '<div class="azce-head-left">' +
@@ -908,29 +1202,33 @@
                 '<button type="button" class="azce-tab' + (ui.tab === "hex" ? " is-active" : "") + '" data-azce-tab="hex">Raw Hex</button>' +
               "</div>" +
               '<div class="azce-stats">' + statsHtml() + "</div>" +
-            "</div>"
+            "</div>" +
+            runtimeNoticeHtml
           );
         }
 
         function wireHeader() {
           var bSave = root.querySelector("#azceBtnSave");
           if (bSave) bSave.addEventListener("click", doSave);
+          var bUndo = root.querySelector("#azceBtnUndo");
+          if (bUndo) bUndo.addEventListener("click", doUndo);
+          var bRedo = root.querySelector("#azceBtnRedo");
+          if (bRedo) bRedo.addEventListener("click", doRedo);
+          var bRestart = root.querySelector("#azceBtnRestartGame");
+          if (bRestart) bRestart.addEventListener("click", function () {
+            var prep = ui.dirty ? doSave() : Promise.resolve(true);
+            prep.then(function () {
+              if (win.AzPlaygroundRuntime && typeof win.AzPlaygroundRuntime.restartGame === "function") {
+                win.AzPlaygroundRuntime.restartGame(true);
+              }
+            });
+          });
           var bRel = root.querySelector("#azceBtnReload");
           if (bRel) bRel.addEventListener("click", function () { if (ctx.onReload) ctx.onReload(); });
           var bRes = root.querySelector("#azceBtnResmod");
           if (bRes) bRes.addEventListener("click", function () {
             if (ui.dirty && ctx.onSaveBytes) {
-              var outBytes = currentBytes();
-              Promise.resolve(ctx.onSaveBytes(outBytes)).then(function () {
-                doc = parseAny(outBytes);
-                ctx.bytes = outBytes;
-                ctx.edited = true;
-                ctx.hasOriginal = true;
-                ui.dirty = false;
-                if (typeof ctx.onDirtyChange === "function") ctx.onDirtyChange(false);
-                renderAll();
-                ctx.onCopyToResmod();
-              });
+              doSave().then(function () { ctx.onCopyToResmod(); });
             } else {
               ctx.onCopyToResmod();
             }
@@ -951,6 +1249,7 @@
             tabBtns[i].addEventListener("click", function () {
               var next = this.getAttribute("data-azce-tab");
               if (next !== ui.tab) {
+                closeComboPop();
                 ui.tab = next;
                 renderAll();
               }
@@ -1051,88 +1350,221 @@
         }
 
         /* ----- 1. scores.dat Editor ----- */
-        function renderScoresPane(bodyEl) {
+        function getAllScoreCastles() {
+          if (win.AzPackCodec && typeof win.AzPackCodec.collectAvailableScoreLevels === "function") {
+            return win.AzPackCodec.collectAvailableScoreLevels(win, doc.entries, ui.customCastles);
+          }
+          var seen = {};
           var counts = {};
-          var order = [];
           for (var i = 0; i < doc.entries.length; i++) {
             var lv = doc.entries[i].level || "";
-            if (!(lv in counts)) { counts[lv] = 0; order.push(lv); }
-            counts[lv]++;
+            counts[lv.toLowerCase()] = (counts[lv.toLowerCase()] || 0) + 1;
           }
-          if (ui.scoreCastle !== "__all__" && !(ui.scoreCastle in counts)) {
-            ui.scoreCastle = "__all__";
-          }
-
-          var optsHtml = '<option value="__all__"' + (ui.scoreCastle === "__all__" ? " selected" : "") + ">" +
-            escHtml(T("Все замки", "All castles") + " (" + doc.entries.length + ")") + "</option>";
-          for (var c = 0; c < order.length; c++) {
-            var key = order[c];
-            var label = key || T("(без уровня)", "(empty)");
-            optsHtml += '<option value="' + escHtml(key) + '"' + (ui.scoreCastle === key ? " selected" : "") + ">" +
-              escHtml(label + " (" + counts[key] + ")") + "</option>";
-          }
-
-          var dlSet = {};
-          var dlHtml = "";
-          STANDARD_SCORE_LEVELS.concat(order).forEach(function (lvl) {
-            if (lvl && !dlSet[lvl]) {
-              dlSet[lvl] = true;
-              dlHtml += '<option value="' + escHtml(lvl) + '">';
-            }
+          var list = [];
+          STANDARD_SCORE_LEVELS.concat(doc.entries.map(function (e) { return e.level; }), ui.customCastles).forEach(function (l) {
+            if (!l) return;
+            var low = l.toLowerCase();
+            if (seen[low]) return;
+            seen[low] = true;
+            list.push({ level: l, label: "", color: "", count: counts[low] || 0 });
           });
+          return list;
+        }
 
+        function rememberCustomCastle(levelPath) {
+          var clean = String(levelPath || "").trim().replace(/\\/g, "/").replace(/^\/+/, "");
+          if (!clean) return "";
+          var low = clean.toLowerCase();
+          for (var i = 0; i < ui.customCastles.length; i++) {
+            if (ui.customCastles[i].toLowerCase() === low) return clean;
+          }
+          ui.customCastles.push(clean);
+          return clean;
+        }
+
+        function renderScoresPane(bodyEl) {
           bodyEl.innerHTML =
             '<div class="azce-toolbar">' +
-              '<select class="azce-select is-mono" id="azceScoreCastle" style="max-width:240px">' + optsHtml + "</select>" +
+              '<div class="azce-castle-picker" id="azceScoreCastleWrap">' +
+                '<input type="text" class="azce-input is-mono azce-castle-inp" id="azceScoreCastleInput" autocomplete="off" spellcheck="false" placeholder="' +
+                  escHtml(T("Все замки или свой путь...", "All castles or type custom...")) + '">' +
+                '<button type="button" class="azce-combo-btn" id="azceScoreCastleClear" title="' + escHtml(T("Показать все замки", "Show all castles")) + '">×</button>' +
+                '<button type="button" class="azce-combo-btn" id="azceScoreCastleDrop" title="' + escHtml(T("Выбрать замок", "Choose castle")) + '">▾</button>' +
+              "</div>" +
               '<input type="search" class="azce-input" id="azceScoreSearch" style="width:155px" value="' + escHtml(ui.scoreQuery) + '" placeholder="' + escHtml(T("Имя или уровень...", "Name or level...")) + '">' +
               '<label class="azce-check-label"><input type="checkbox" id="azceScoreFilledOnly"' + (ui.scoreFilledOnly ? " checked" : "") + "> " + escHtml(T("Только активные", "Filled only")) + "</label>" +
               '<button type="button" class="azce-btn is-primary" id="azceScoreAdd">+ ' + escHtml(T("Запись", "Add row")) + "</button>" +
-              '<button type="button" class="azce-btn" id="azceScoreSortScore" title="' + escHtml(T("Сортировать по очкам внутри каждого замка", "Sort by score inside each castle")) + '">' + escHtml(T("Очки ↓", "Score ↓")) + "</button>" +
-              '<button type="button" class="azce-btn" id="azceScoreSortTime" title="' + escHtml(T("Сортировать по времени внутри каждого замка", "Sort by time inside each castle")) + '">' + escHtml(T("Время ↑", "Time ↑")) + "</button>" +
             "</div>" +
-            '<datalist id="azceScoreLevelsList">' + dlHtml + "</datalist>" +
             '<div class="azce-scroll" id="azceScoreTableWrap"></div>';
 
           var wrap = bodyEl.querySelector("#azceScoreTableWrap");
-          var q = ui.scoreQuery.trim().toLowerCase();
+          var castleInp = bodyEl.querySelector("#azceScoreCastleInput");
+          var castleClear = bodyEl.querySelector("#azceScoreCastleClear");
+          var castleDrop = bodyEl.querySelector("#azceScoreCastleDrop");
+          var castleWrap = bodyEl.querySelector("#azceScoreCastleWrap");
+          var visibleIndices = [];
 
-          function renderScoreRows() {
+          function syncCastlePickerDisplay() {
+            if (ui.scoreCastle === "__all__") {
+              castleInp.value = "";
+              castleInp.placeholder = T("Все замки", "All castles") + " (" + doc.entries.length + ")";
+              castleClear.classList.add("hidden");
+            } else {
+              castleInp.value = ui.scoreCastle;
+              castleClear.classList.remove("hidden");
+            }
+          }
+
+          function openCastleFilterDropdown(filterTyped) {
+            var allCastles = getAllScoreCastles();
+            var typed = filterTyped ? castleInp.value.trim() : "";
+            var typedLow = typed.toLowerCase();
+            var items = [];
+            if (!typedLow || T("все замки", "all castles").indexOf(typedLow) !== -1) {
+              items.push({
+                value: "__all__",
+                display: T("Все замки", "All castles"),
+                meta: "(" + doc.entries.length + ")"
+              });
+            }
+            var exactHit = false;
+            for (var i = 0; i < allCastles.length; i++) {
+              var c = allCastles[i];
+              if (c.level.toLowerCase() === typedLow) exactHit = true;
+              if (typedLow && c.level.toLowerCase().indexOf(typedLow) === -1 && (c.label || "").toLowerCase().indexOf(typedLow) === -1) {
+                continue;
+              }
+              items.push({
+                value: c.level,
+                display: c.level,
+                color: c.color,
+                meta: (c.label ? (c.label + " · ") : "") + "(" + c.count + ")"
+              });
+            }
+            if (typed && !exactHit) {
+              items.push({
+                value: typed,
+                display: T("+ Использовать свой замок: ", "+ Use custom castle: ") + typed,
+                isAction: true,
+                isCustom: true
+              });
+            }
+            openComboPop(castleWrap, items, ui.scoreCastle, function (chosen) {
+              if (chosen.value === "__all__") {
+                ui.scoreCastle = "__all__";
+              } else {
+                ui.scoreCastle = rememberCustomCastle(chosen.value);
+              }
+              syncCastlePickerDisplay();
+              renderScoreRows();
+            });
+          }
+
+          function openRowLevelDropdown(inputEl, rowIdx, filterTyped) {
+            var allCastles = getAllScoreCastles();
+            var typed = filterTyped ? inputEl.value.trim() : "";
+            var typedLow = typed.toLowerCase();
+            var items = [];
+            var exactHit = false;
+            for (var i = 0; i < allCastles.length; i++) {
+              var c = allCastles[i];
+              if (c.level.toLowerCase() === typedLow) exactHit = true;
+              if (typedLow && c.level.toLowerCase().indexOf(typedLow) === -1 && (c.label || "").toLowerCase().indexOf(typedLow) === -1) {
+                continue;
+              }
+              items.push({
+                value: c.level,
+                display: c.level,
+                color: c.color,
+                meta: c.label || ""
+              });
+            }
+            if (typed && !exactHit) {
+              items.push({
+                value: typed,
+                display: T("+ Использовать «", "+ Use \"") + typed + (isRu(win) ? "»" : "\""),
+                isAction: true
+              });
+            }
+            var cellWrap = inputEl.closest(".azce-combo-cell") || inputEl;
+            openComboPop(cellWrap, items, inputEl.value, function (chosen) {
+              var e = doc.entries[rowIdx];
+              if (!e) return;
+              if (e.level !== chosen.value) {
+                flushUndoCoalesce();
+                pushUndo("");
+                e.level = rememberCustomCastle(chosen.value);
+                e._levelDirty = true;
+                inputEl.value = e.level;
+                setDirty(true);
+                updateHeaderStats();
+                // Keep row visible cleanly if not filtering, or refresh ranks
+                var oldScroll = wrap.scrollTop;
+                renderScoreRows();
+                wrap.scrollTop = oldScroll;
+              }
+            });
+          }
+
+          function renderScoreRows(flashIdx, flashClass) {
+            var q = ui.scoreQuery.trim().toLowerCase();
             var rankByCastle = {};
-            var rowsHtml = [];
-            for (var idx = 0; idx < doc.entries.length; idx++) {
-              var e = doc.entries[idx];
+            var vis = [];
+            for (var i = 0; i < doc.entries.length; i++) {
+              var e = doc.entries[i];
               var lvKey = e.level || "";
               rankByCastle[lvKey] = (rankByCastle[lvKey] || 0) + 1;
-              var rank = rankByCastle[lvKey];
-
-              if (ui.scoreCastle !== "__all__" && lvKey !== ui.scoreCastle) continue;
+              if (ui.scoreCastle !== "__all__" && lvKey.toLowerCase() !== ui.scoreCastle.toLowerCase()) continue;
               if (ui.scoreFilledOnly && !e.filled) continue;
               if (q && (e.name || "").toLowerCase().indexOf(q) === -1 && lvKey.toLowerCase().indexOf(q) === -1) continue;
+              vis.push({ idx: i, rank: rankByCastle[lvKey], entry: e });
+            }
+            visibleIndices = vis.map(function (v) { return v.idx; });
 
-              var timeVal = Number.isFinite(e.time) ? String(Math.round(e.time * 1000) / 1000) : "0";
-              var durHint = formatDuration(e.time);
+            if (!vis.length) {
+              wrap.innerHTML =
+                '<div class="azce-empty">' +
+                  "<span>" + escHtml(T("Нет подходящих записей", "No matching entries")) + "</span>" +
+                  (ui.scoreCastle !== "__all__"
+                    ? ('<span style="opacity:0.75">' + escHtml(T("Нажми «+ Запись», чтобы добавить рекорд для ", "Click + Add row to add a record for ")) + "<code>" + escHtml(ui.scoreCastle) + "</code></span>")
+                    : "") +
+                "</div>";
+              return;
+            }
+
+            var rowsHtml = [];
+            for (var v = 0; v < vis.length; v++) {
+              var idx = vis[v].idx;
+              var rank = vis[v].rank;
+              var ent = vis[v].entry;
+              var timeVal = Number.isFinite(ent.time) ? String(Math.round(ent.time * 1000) / 1000) : "0";
+              var durHint = formatDuration(ent.time);
+              var rowCls = [];
+              if (!ent.filled) rowCls.push("is-unfilled");
+              if (ui.activeScoreIdx === idx) rowCls.push("is-active-row");
+              if (flashIdx === idx && flashClass) rowCls.push(flashClass);
               rowsHtml.push(
-                '<tr data-idx="' + idx + '"' + (e.filled ? "" : ' class="is-unfilled"') + ">" +
+                '<tr data-idx="' + idx + '" data-vpos="' + v + '"' + (rowCls.length ? (' class="' + rowCls.join(" ") + '"') : "") + ">" +
                   '<td class="azce-cell-idx">' + idx + "</td>" +
                   '<td class="azce-cell-idx">#' + rank + "</td>" +
-                  '<td style="min-width:120px"><input type="text" class="azce-cell-input" data-f="name" maxlength="63" value="' + escHtml(e.name) + '"></td>' +
-                  '<td style="min-width:155px"><input type="text" class="azce-cell-input" data-f="level" list="azceScoreLevelsList" maxlength="63" value="' + escHtml(e.level) + '"></td>' +
+                  '<td style="min-width:120px"><input type="text" class="azce-cell-input" data-f="name" maxlength="63" value="' + escHtml(ent.name) + '"></td>' +
+                  '<td style="min-width:175px">' +
+                    '<div class="azce-combo-cell">' +
+                      '<input type="text" class="azce-cell-input" data-f="level" maxlength="63" autocomplete="off" spellcheck="false" value="' + escHtml(ent.level) + '">' +
+                      '<button type="button" class="azce-combo-btn" data-level-drop="1" tabindex="-1" title="' + escHtml(T("Все замки", "All castles")) + '">▾</button>' +
+                    "</div>" +
+                  "</td>" +
                   '<td style="width:94px"><input type="number" step="any" class="azce-cell-input is-num" data-f="time" value="' + escHtml(timeVal) + '" title="' + escHtml(durHint) + '"></td>' +
                   '<td class="azce-cell-hint" data-dur="' + idx + '">' + escHtml(durHint) + "</td>" +
-                  '<td style="width:92px"><input type="number" step="1" class="azce-cell-input is-num" data-f="score" value="' + escHtml(e.score) + '"></td>' +
-                  '<td style="text-align:center;width:36px"><input type="checkbox" data-f="filled"' + (e.filled ? " checked" : "") + ' style="accent-color:#38bdf8;cursor:pointer"></td>' +
+                  '<td style="width:92px"><input type="number" step="1" class="azce-cell-input is-num" data-f="score" value="' + escHtml(ent.score) + '"></td>' +
+                  '<td style="text-align:center;width:36px"><input type="checkbox" data-f="filled"' + (ent.filled ? " checked" : "") + ' style="accent-color:#38bdf8;cursor:pointer"></td>' +
                   '<td style="width:82px"><div class="azce-row-ops">' +
-                    '<button type="button" class="azce-btn azce-btn-icon" data-op="up" title="' + escHtml(T("Вверх", "Move up")) + '"' + (idx === 0 ? " disabled" : "") + ">↑</button>" +
-                    '<button type="button" class="azce-btn azce-btn-icon" data-op="dn" title="' + escHtml(T("Вниз", "Move down")) + '"' + (idx === doc.entries.length - 1 ? " disabled" : "") + ">↓</button>" +
-                    '<button type="button" class="azce-btn azce-btn-icon is-danger" data-op="del" title="' + escHtml(T("Удалить", "Delete")) + '">✕</button>' +
+                    '<button type="button" class="azce-btn azce-btn-icon" data-op="up" title="' + escHtml(T("Вверх (Alt+↑)", "Move up (Alt+↑)")) + '"' + (v === 0 ? " disabled" : "") + ">↑</button>" +
+                    '<button type="button" class="azce-btn azce-btn-icon" data-op="dn" title="' + escHtml(T("Вниз (Alt+↓)", "Move down (Alt+↓)")) + '"' + (v === vis.length - 1 ? " disabled" : "") + ">↓</button>" +
+                    '<button type="button" class="azce-btn azce-btn-icon is-danger" data-op="del" title="' + escHtml(T("Удалить (Ctrl+Z — вернуть)", "Delete (Ctrl+Z to undo)")) + '">✕</button>' +
                   "</div></td>" +
                 "</tr>"
               );
-            }
-
-            if (!rowsHtml.length) {
-              wrap.innerHTML = '<div class="azce-empty"><span>' + escHtml(T("Нет подходящих записей", "No matching entries")) + "</span></div>";
-              return;
             }
 
             wrap.innerHTML =
@@ -1152,7 +1584,103 @@
               "</table>";
           }
 
+          function moveScoreRow(vpos, op, sourceBtn) {
+            var targetPos = op === "up" ? (vpos - 1) : (vpos + 1);
+            if (targetPos < 0 || targetPos >= visibleIndices.length) return;
+            var fromIdx = visibleIndices[vpos];
+            var toIdx = visibleIndices[targetPos];
+            var oldBtnRect = sourceBtn ? sourceBtn.getBoundingClientRect() : null;
+            var oldScrollTop = wrap.scrollTop;
+
+            flushUndoCoalesce();
+            pushUndo("");
+            var tmp = doc.entries[toIdx];
+            doc.entries[toIdx] = doc.entries[fromIdx];
+            doc.entries[fromIdx] = tmp;
+            ui.activeScoreIdx = toIdx;
+
+            setDirty(true);
+            renderScoreRows(toIdx, "is-moved");
+            wrap.scrollTop = oldScrollTop;
+
+            var newRow = wrap.querySelector('tr[data-idx="' + toIdx + '"]');
+            if (newRow) {
+              var newBtn = newRow.querySelector('button[data-op="' + op + '"]');
+              if (oldBtnRect && newBtn) {
+                var newRect = newBtn.getBoundingClientRect();
+                var deltaY = newRect.top - oldBtnRect.top;
+                if (Math.abs(deltaY) > 0.5) {
+                  wrap.scrollTop = oldScrollTop + deltaY;
+                }
+              }
+              var wrapRect = wrap.getBoundingClientRect();
+              var rowRect = newRow.getBoundingClientRect();
+              if (rowRect.top < wrapRect.top + 28 || rowRect.bottom > wrapRect.bottom - 4) {
+                try { newRow.scrollIntoView({ block: "nearest" }); } catch (_) {}
+              }
+              var focusBtn = (newBtn && !newBtn.disabled)
+                ? newBtn
+                : newRow.querySelector('button[data-op="' + (op === "up" ? "dn" : "up") + '"]');
+              if (focusBtn && !focusBtn.disabled) {
+                try { focusBtn.focus({ preventScroll: true }); } catch (_) {}
+              }
+            }
+          }
+
+          syncCastlePickerDisplay();
           renderScoreRows();
+
+          castleInp.addEventListener("focus", function () {
+            if (ui.scoreCastle !== "__all__") {
+              try { castleInp.select(); } catch (_) {}
+            }
+            openCastleFilterDropdown(false);
+          });
+          castleInp.addEventListener("click", function () {
+            openCastleFilterDropdown(false);
+          });
+          castleInp.addEventListener("input", function () {
+            openCastleFilterDropdown(true);
+          });
+          castleInp.addEventListener("keydown", function (ev) {
+            if (handleComboNavKey(ev)) return;
+            if (ev.key === "Enter") {
+              ev.preventDefault();
+              var val = castleInp.value.trim();
+              ui.scoreCastle = val ? rememberCustomCastle(val) : "__all__";
+              closeComboPop();
+              syncCastlePickerDisplay();
+              renderScoreRows();
+            } else if (ev.key === "Escape") {
+              closeComboPop();
+              syncCastlePickerDisplay();
+              castleInp.blur();
+            }
+          });
+          castleInp.addEventListener("blur", function () {
+            setTimeout(function () {
+              if (!popEl) syncCastlePickerDisplay();
+            }, 120);
+          });
+          castleDrop.addEventListener("mousedown", function (ev) {
+            ev.preventDefault();
+            if (popEl && popState && popState.anchor === castleWrap) {
+              closeComboPop();
+            } else {
+              castleInp.focus();
+              openCastleFilterDropdown(false);
+            }
+          });
+          castleClear.addEventListener("click", function () {
+            ui.scoreCastle = "__all__";
+            closeComboPop();
+            syncCastlePickerDisplay();
+            renderScoreRows();
+          });
+
+          wrap.addEventListener("scroll", function () {
+            if (popEl && popState && popState.anchor !== castleWrap) closeComboPop();
+          }, { passive: true });
 
           wrap.addEventListener("input", function (ev) {
             var el = ev.target;
@@ -1163,9 +1691,14 @@
             var idx = parseInt(tr.getAttribute("data-idx"), 10);
             var e = doc.entries[idx];
             if (!e) return;
+            pushUndo("score:" + idx + ":" + field);
             if (field === "name") { e.name = el.value; e._nameDirty = true; }
-            else if (field === "level") { e.level = el.value; e._levelDirty = true; }
-            else if (field === "time") {
+            else if (field === "level") {
+              e.level = el.value;
+              e._levelDirty = true;
+              openRowLevelDropdown(el, idx, true);
+              updateHeaderStats();
+            } else if (field === "time") {
               var tv = parseFloat(el.value);
               e.time = Number.isFinite(tv) ? tv : 0;
               e._timeDirty = true;
@@ -1181,6 +1714,33 @@
             setDirty(true);
           });
 
+          wrap.addEventListener("focusin", function (ev) {
+            var el = ev.target;
+            var tr = el && el.closest ? el.closest("tr[data-idx]") : null;
+            if (tr) {
+              ui.activeScoreIdx = parseInt(tr.getAttribute("data-idx"), 10);
+            }
+            if (el && el.getAttribute && el.getAttribute("data-f") === "level" && tr) {
+              openRowLevelDropdown(el, parseInt(tr.getAttribute("data-idx"), 10), false);
+            }
+          });
+
+          wrap.addEventListener("focusout", function () {
+            flushUndoCoalesce();
+          });
+
+          wrap.addEventListener("keydown", function (ev) {
+            if (handleComboNavKey(ev)) return;
+            if (ev.altKey && (ev.key === "ArrowUp" || ev.key === "ArrowDown")) {
+              var tr = ev.target && ev.target.closest ? ev.target.closest("tr[data-vpos]") : null;
+              if (!tr) return;
+              ev.preventDefault();
+              var vpos = parseInt(tr.getAttribute("data-vpos"), 10);
+              var op = ev.key === "ArrowUp" ? "up" : "dn";
+              moveScoreRow(vpos, op, tr.querySelector('button[data-op="' + op + '"]'));
+            }
+          });
+
           wrap.addEventListener("change", function (ev) {
             var el = ev.target;
             if (el.getAttribute("data-f") === "filled") {
@@ -1189,69 +1749,65 @@
               var idx = parseInt(tr.getAttribute("data-idx"), 10);
               var e = doc.entries[idx];
               if (!e) return;
+              flushUndoCoalesce();
+              pushUndo("");
               e.filled = !!el.checked;
               e._filledDirty = true;
               tr.classList.toggle("is-unfilled", !e.filled);
               setDirty(true);
-              var statsEl = root.querySelector(".azce-stats");
-              if (statsEl) statsEl.innerHTML = statsHtml();
+              updateHeaderStats();
             }
           });
 
           wrap.addEventListener("click", function (ev) {
+            var lvDrop = ev.target.closest("button[data-level-drop]");
+            if (lvDrop) {
+              ev.preventDefault();
+              var cell = lvDrop.closest(".azce-combo-cell");
+              var inp = cell && cell.querySelector('input[data-f="level"]');
+              var trL = lvDrop.closest("tr[data-idx]");
+              if (inp && trL) {
+                if (popEl && popState && popState.anchor === cell) {
+                  closeComboPop();
+                } else {
+                  inp.focus();
+                  openRowLevelDropdown(inp, parseInt(trL.getAttribute("data-idx"), 10), false);
+                }
+              }
+              return;
+            }
+            var lvInp = ev.target.closest('input[data-f="level"]');
+            if (lvInp) {
+              var trLi = lvInp.closest("tr[data-idx]");
+              if (trLi) openRowLevelDropdown(lvInp, parseInt(trLi.getAttribute("data-idx"), 10), false);
+              return;
+            }
             var btn = ev.target.closest("button[data-op]");
             if (!btn) return;
             var tr = btn.closest("tr[data-idx]");
             if (!tr) return;
             var idx = parseInt(tr.getAttribute("data-idx"), 10);
+            var vpos = parseInt(tr.getAttribute("data-vpos"), 10);
             var op = btn.getAttribute("data-op");
             if (op === "del") {
+              var oldScroll = wrap.scrollTop;
+              flushUndoCoalesce();
+              pushUndo("");
               doc.entries.splice(idx, 1);
-            } else if (op === "up" && idx > 0) {
-              var tmpU = doc.entries[idx - 1];
-              doc.entries[idx - 1] = doc.entries[idx];
-              doc.entries[idx] = tmpU;
-            } else if (op === "dn" && idx < doc.entries.length - 1) {
-              var tmpD = doc.entries[idx + 1];
-              doc.entries[idx + 1] = doc.entries[idx];
-              doc.entries[idx] = tmpD;
-            } else {
-              return;
+              if (ui.activeScoreIdx === idx) ui.activeScoreIdx = -1;
+              setDirty(true);
+              updateHeaderStats();
+              syncCastlePickerDisplay();
+              renderScoreRows();
+              wrap.scrollTop = oldScroll;
+              try { box.focus({ preventScroll: true }); } catch (_) {}
+            } else if (op === "up" || op === "dn") {
+              moveScoreRow(vpos, op, btn);
             }
-            ui.dirty = true;
-            renderAll();
           });
 
-          function sortGrouped(cmp) {
-            var groups = {};
-            var gOrder = [];
-            for (var i = 0; i < doc.entries.length; i++) {
-              var e = doc.entries[i];
-              var k = e.level || "";
-              if (!(k in groups)) { groups[k] = []; gOrder.push(k); }
-              groups[k].push(e);
-            }
-            var rebuilt = [];
-            for (var g = 0; g < gOrder.length; g++) {
-              var key = gOrder[g];
-              var arr = groups[key];
-              if (ui.scoreCastle === "__all__" || ui.scoreCastle === key) {
-                arr.sort(cmp);
-              }
-              for (var j = 0; j < arr.length; j++) rebuilt.push(arr[j]);
-            }
-            doc.entries = rebuilt;
-            ui.dirty = true;
-            renderAll();
-          }
-
-          bodyEl.querySelector("#azceScoreCastle").addEventListener("change", function () {
-            ui.scoreCastle = this.value;
-            renderScoreRows();
-          });
           bodyEl.querySelector("#azceScoreSearch").addEventListener("input", function () {
             ui.scoreQuery = this.value;
-            q = ui.scoreQuery.trim().toLowerCase();
             renderScoreRows();
           });
           bodyEl.querySelector("#azceScoreFilledOnly").addEventListener("change", function () {
@@ -1259,6 +1815,8 @@
             renderScoreRows();
           });
           bodyEl.querySelector("#azceScoreAdd").addEventListener("click", function () {
+            flushUndoCoalesce();
+            pushUndo("");
             var targetLvl = ui.scoreCastle !== "__all__"
               ? ui.scoreCastle
               : (doc.entries.length ? doc.entries[doc.entries.length - 1].level : STANDARD_SCORE_LEVELS[0]);
@@ -1273,91 +1831,249 @@
             var insertAt = doc.entries.length;
             if (ui.scoreCastle !== "__all__") {
               for (var k = doc.entries.length - 1; k >= 0; k--) {
-                if ((doc.entries[k].level || "") === ui.scoreCastle) { insertAt = k + 1; break; }
+                if ((doc.entries[k].level || "").toLowerCase() === ui.scoreCastle.toLowerCase()) {
+                  insertAt = k + 1;
+                  break;
+                }
               }
             }
             doc.entries.splice(insertAt, 0, row);
-            ui.dirty = true;
-            renderAll();
-          });
-          bodyEl.querySelector("#azceScoreSortScore").addEventListener("click", function () {
-            sortGrouped(function (a, b) {
-              if (a.filled !== b.filled) return a.filled ? -1 : 1;
-              if (b.score !== a.score) return b.score - a.score;
-              return a.time - b.time;
-            });
-          });
-          bodyEl.querySelector("#azceScoreSortTime").addEventListener("click", function () {
-            sortGrouped(function (a, b) {
-              if (a.filled !== b.filled) return a.filled ? -1 : 1;
-              if (a.time !== b.time) return a.time - b.time;
-              return b.score - a.score;
-            });
+            ui.activeScoreIdx = insertAt;
+            setDirty(true);
+            updateHeaderStats();
+            syncCastlePickerDisplay();
+            renderScoreRows(insertAt, "is-added");
+
+            var newTr = wrap.querySelector('tr[data-idx="' + insertAt + '"]');
+            if (newTr) {
+              if (insertAt === doc.entries.length - 1) {
+                wrap.scrollTop = wrap.scrollHeight;
+              }
+              try { newTr.scrollIntoView({ block: "nearest", behavior: "smooth" }); } catch (_) {
+                try { newTr.scrollIntoView(false); } catch (_2) {}
+              }
+              var nameInp = newTr.querySelector('input[data-f="name"]');
+              if (nameInp) {
+                try { nameInp.focus({ preventScroll: true }); nameInp.select(); } catch (_) {}
+              }
+            }
           });
         }
 
         /* ----- 2. packs.sav Editor ----- */
         function renderPacksPane(bodyEl) {
-          var dlHtml = SUGGESTED_PACK_LEVELS.map(function (id) {
-            return '<option value="' + escHtml(id) + '">';
-          }).join("");
+          var packs = discoverPacksList();
+
+          function findOwnerPackIndices(castleId) {
+            var owners = [];
+            for (var p = 0; p < packs.length; p++) {
+              if (packs[p].castleIdSet[castleId] || packs[p].enabledIdSet[castleId]) {
+                owners.push(p);
+              }
+            }
+            return owners;
+          }
+
+          function buildPackSelectOptionsHtml() {
+            var opts = [];
+            for (var i = 0; i < packs.length; i++) {
+              var pk = packs[i];
+              opts.push(
+                '<option value="' + i + '"' + (doc.currentPack === i ? " selected" : "") + ">" +
+                  escHtml("#" + i + " · " + (pk.name || pk.file) + " (" + pk.file + ")") +
+                "</option>"
+              );
+            }
+            if (!packs.length || doc.currentPack >= packs.length) {
+              opts.push(
+                '<option value="' + doc.currentPack + '" selected>' +
+                  escHtml("#" + doc.currentPack + " · " + T("(пак не найден)", "(pack not found)")) +
+                "</option>"
+              );
+            }
+            return opts.join("");
+          }
+
+          function buildCastleIdSuggestions(filterText) {
+            var qLow = String(filterText || "").trim().toLowerCase();
+            var seen = {};
+            var out = [];
+            function addId(id, meta) {
+              if (!id || seen[id]) return;
+              if (qLow && id.toLowerCase().indexOf(qLow) === -1 && String(meta || "").toLowerCase().indexOf(qLow) === -1) return;
+              seen[id] = true;
+              out.push({ value: id, display: id, meta: meta || "" });
+            }
+            var curPk = packs[doc.currentPack];
+            if (curPk && curPk.castles) {
+              for (var a = 0; a < curPk.castles.length; a++) {
+                addId(curPk.castles[a].id, curPk.name || curPk.file);
+              }
+            }
+            for (var p = 0; p < packs.length; p++) {
+              if (p === doc.currentPack) continue;
+              for (var b = 0; b < packs[p].castles.length; b++) {
+                addId(packs[p].castles[b].id, "#" + p + " " + (packs[p].name || packs[p].file));
+              }
+            }
+            for (var s = 0; s < SUGGESTED_PACK_LEVELS.length; s++) {
+              addId(SUGGESTED_PACK_LEVELS[s], "");
+            }
+            for (var d = 0; d < doc.levels.length; d++) {
+              addId(doc.levels[d].id, "");
+            }
+            return out;
+          }
+
+          var curPackObj = packs[doc.currentPack] || null;
+          var createPackHtml = "";
+          if (ui.packCreateOpen) {
+            createPackHtml =
+              '<form class="azpk-inline-create" id="azcePackCreateForm">' +
+                '<input type="text" class="azce-input is-mono" id="azcePkFile" style="width:128px" value="' + escHtml(ui.packNewFile) + '" placeholder="pack_001.mis" required>' +
+                '<input type="number" step="1" class="azce-input is-mono" id="azcePkId" style="width:56px" value="' + escHtml(ui.packNewNumId) + '" title="$id">' +
+                '<input type="text" class="azce-input" id="azcePkName" style="width:130px" maxlength="63" value="' + escHtml(ui.packNewName) + '" placeholder="' + escHtml(T("Название пака", "Pack name")) + '">' +
+                '<input type="text" class="azce-input is-mono" id="azcePkMenu" style="width:185px" maxlength="255" value="' + escHtml(ui.packNewMenu) + '" placeholder="scripts/menu_pack_001.txt" required>' +
+                '<label class="azce-check-label" title="' + escHtml(T("Автоматически создать шаблон меню", "Auto-create empty pack menu script")) + '">' +
+                  '<input type="checkbox" id="azcePkMakeMenu"' + (ui.packNewCreateMenu ? " checked" : "") + "> " + escHtml(T("Меню", "Menu")) +
+                "</label>" +
+                '<button type="submit" class="azce-btn is-primary">' + escHtml(T("Создать", "Create")) + "</button>" +
+                '<button type="button" class="azce-btn" id="azcePkCancel">' + escHtml(T("Отмена", "Cancel")) + "</button>" +
+              "</form>";
+          }
 
           bodyEl.innerHTML =
             '<div class="azce-toolbar">' +
               '<label class="azce-check-label">' + escHtml(T("Текущий пак:", "Current pack:")) +
-                ' <input type="number" min="0" step="1" class="azce-input is-mono" id="azcePackCurrent" style="width:68px" value="' + escHtml(doc.currentPack) + '">' +
+                ' <select class="azce-select is-mono" id="azcePackCurrent" style="max-width:255px">' + buildPackSelectOptionsHtml() + "</select>" +
               "</label>" +
-              '<label class="azce-check-label">' + escHtml(T("Версия:", "Version:")) +
-                ' <input type="number" min="0" step="1" class="azce-input is-mono" id="azcePackVer" style="width:58px" value="' + escHtml(doc.version) + '">' +
+              (curPackObj
+                ? ('<button type="button" class="azce-btn" id="azcePackEditMis" title="' + escHtml(T("Открыть файл пака в редакторе", "Open pack file in editor")) + '">✎ ' + escHtml(curPackObj.file) + "</button>")
+                : "") +
+              '<button type="button" class="azce-btn" id="azcePackCreateBtn" title="' + escHtml(T("Создать новый pack_NNN.mis", "Create a new pack_NNN.mis")) + '">+ ' + escHtml(T("Пак", "Pack")) + "</button>" +
+              '<label class="azce-check-label" title="' + escHtml(T("Показать замки из всех паков", "Show castles from all packs")) + '">' +
+                '<input type="checkbox" id="azcePackShowAll"' + (ui.packShowAll ? " checked" : "") + "> " + escHtml(T("Все паки", "All packs")) +
               "</label>" +
-              '<input type="search" class="azce-input is-mono" id="azcePackSearch" style="width:155px" value="' + escHtml(ui.packQuery) + '" placeholder="' + escHtml(T("Фильтр ID...", "Filter ID...")) + '">' +
-              '<input type="text" class="azce-input is-mono" id="azcePackNewId" list="azcePackIdsList" style="width:175px" value="' + escHtml(ui.packNewId) + '" placeholder="ID_LEVEL_...">' +
+              '<input type="search" class="azce-input is-mono" id="azcePackSearch" style="width:140px" value="' + escHtml(ui.packQuery) + '" placeholder="' + escHtml(T("Фильтр ID...", "Filter ID...")) + '">' +
+              '<div class="azce-combo-cell" id="azcePackNewWrap" style="width:175px">' +
+                '<input type="text" class="azce-input is-mono" id="azcePackNewId" autocomplete="off" spellcheck="false" style="width:100%" value="' + escHtml(ui.packNewId) + '" placeholder="ID Castle">' +
+                '<button type="button" class="azce-combo-btn" id="azcePackNewDrop" tabindex="-1" title="' + escHtml(T("Список замков", "Castle list")) + '">▾</button>' +
+              "</div>" +
               '<button type="button" class="azce-btn is-primary" id="azcePackAdd">+ ' + escHtml(T("Добавить", "Add")) + "</button>" +
-              '<button type="button" class="azce-btn" id="azcePackUnlockStd" title="' + escHtml(T("Добавить отсутствующие базовые замки (8)", "Add missing standard levels (8)")) + '">' + escHtml(T("Открыть все (8)", "Unlock std (8)")) + "</button>" +
             "</div>" +
-            '<datalist id="azcePackIdsList">' + dlHtml + "</datalist>" +
+            createPackHtml +
             '<div class="azce-scroll" id="azcePackTableWrap"></div>';
 
           var wrap = bodyEl.querySelector("#azcePackTableWrap");
+          var visiblePackIndices = [];
 
-          function renderPackRows() {
+          function renderPackRows(flashIdx, flashClass) {
+            packs = discoverPacksList();
             var q = ui.packQuery.trim().toLowerCase();
             var freq = {};
             for (var i = 0; i < doc.levels.length; i++) {
               var k = doc.levels[i].id || "";
               freq[k] = (freq[k] || 0) + 1;
             }
-            var rows = [];
+
+            var vis = [];
+            var hiddenOtherCount = 0;
             for (var idx = 0; idx < doc.levels.length; idx++) {
               var item = doc.levels[idx];
-              if (q && (item.id || "").toLowerCase().indexOf(q) === -1) continue;
-              var isDup = item.id && freq[item.id] > 1;
-              var bLen = encodeCp1251(item.id || "").length;
+              var idStr = item.id || "";
+              if (q && idStr.toLowerCase().indexOf(q) === -1) continue;
+              var owners = findOwnerPackIndices(idStr);
+              var inSelectedPack = owners.indexOf(doc.currentPack) !== -1;
+              var unassigned = owners.length === 0;
+              if (!ui.packShowAll && packs.length > 0 && !inSelectedPack && !unassigned) {
+                hiddenOtherCount++;
+                continue;
+              }
+              vis.push({ idx: idx, item: item, owners: owners });
+            }
+            visiblePackIndices = vis.map(function (v) { return v.idx; });
+
+            if (!vis.length) {
+              var emptyText = hiddenOtherCount > 0
+                ? T("В этом паке нет открытых замков (скрыто из других паков: " + hiddenOtherCount + ")", "No unlocked castles in this pack (" + hiddenOtherCount + " in other packs)")
+                : T("Список открытых замков пуст", "Unlocked castle list is empty");
+              wrap.innerHTML =
+                '<div class="azce-empty">' +
+                  "<span>" + escHtml(emptyText) + "</span>" +
+                  (hiddenOtherCount > 0
+                    ? ('<button type="button" class="azce-btn" id="azcePackShowAllQuick">' + escHtml(T("Показать все паки", "Show all packs")) + "</button>")
+                    : "") +
+                "</div>";
+              var quickAll = wrap.querySelector("#azcePackShowAllQuick");
+              if (quickAll) quickAll.addEventListener("click", function () {
+                ui.packShowAll = true;
+                var cb = bodyEl.querySelector("#azcePackShowAll");
+                if (cb) cb.checked = true;
+                renderPackRows();
+              });
+              return;
+            }
+
+            var rows = [];
+            for (var v = 0; v < vis.length; v++) {
+              var rowIdx = vis[v].idx;
+              var ent = vis[v].item;
+              var ownersList = vis[v].owners;
+              var primaryOwner = ownersList.indexOf(doc.currentPack) !== -1
+                ? doc.currentPack
+                : (ownersList.length ? ownersList[0] : -1);
+              var isDup = ent.id && freq[ent.id] > 1;
+              var bLen = encodeCp1251(ent.id || "").length;
+
+              var packOpts = "";
+              if (primaryOwner === -1) {
+                packOpts += '<option value="-1" selected>' + escHtml(T("— не в паке", "— unassigned")) + "</option>";
+              }
+              for (var p = 0; p < packs.length; p++) {
+                packOpts += '<option value="' + p + '"' + (primaryOwner === p ? " selected" : "") + ">" +
+                  escHtml("#" + p + " · " + (packs[p].name || packs[p].file)) +
+                "</option>";
+              }
+
+              var cls = [];
+              if (isDup) cls.push("is-dup");
+              if (ui.activePackIdx === rowIdx) cls.push("is-active-row");
+              if (flashIdx === rowIdx && flashClass) cls.push(flashClass);
+
               rows.push(
-                '<tr data-idx="' + idx + '"' + (isDup ? ' class="is-dup"' : "") + ">" +
-                  '<td class="azce-cell-idx">' + idx + "</td>" +
-                  '<td><input type="text" class="azce-cell-input" list="azcePackIdsList" maxlength="255" data-pack-id="1" value="' + escHtml(item.id) + '"></td>' +
-                  '<td class="azce-cell-hint" style="width:92px">' +
+                '<tr data-idx="' + rowIdx + '" data-vpos="' + v + '"' + (cls.length ? (' class="' + cls.join(" ") + '"') : "") + ">" +
+                  '<td class="azce-cell-idx">' + rowIdx + "</td>" +
+                  "<td>" +
+                    '<div class="azce-combo-cell">' +
+                      '<input type="text" class="azce-cell-input" maxlength="255" autocomplete="off" spellcheck="false" data-pack-id="1" value="' + escHtml(ent.id) + '" placeholder="ID Castle">' +
+                      '<button type="button" class="azce-combo-btn" data-packid-drop="1" tabindex="-1" title="' + escHtml(T("Выбрать ID замка", "Choose castle ID")) + '">▾</button>' +
+                    "</div>" +
+                  "</td>" +
+                  '<td style="width:195px">' +
+                    '<select class="azce-cell-select is-mono" data-pack-move="1" data-prev-pack="' + primaryOwner + '" title="' +
+                      escHtml(T("Пак (из pack_*.mis → $new_menu). Выбор переносит замок в другой пак.", "Pack (from pack_*.mis → $new_menu). Changing moves the castle to another pack.")) + '">' +
+                      packOpts +
+                    "</select>" +
+                  "</td>" +
+                  '<td class="azce-cell-hint" style="width:86px">' +
                     '<span data-blen="1">' + bLen + "/255</span>" +
                     (isDup ? ' <span class="azce-pill is-edit">DUP</span>' : "") +
                   "</td>" +
                   '<td style="width:82px"><div class="azce-row-ops">' +
-                    '<button type="button" class="azce-btn azce-btn-icon" data-op="up"' + (idx === 0 ? " disabled" : "") + ">↑</button>" +
-                    '<button type="button" class="azce-btn azce-btn-icon" data-op="dn"' + (idx === doc.levels.length - 1 ? " disabled" : "") + ">↓</button>" +
-                    '<button type="button" class="azce-btn azce-btn-icon is-danger" data-op="del">✕</button>' +
+                    '<button type="button" class="azce-btn azce-btn-icon" data-op="up" title="' + escHtml(T("Вверх", "Move up")) + '"' + (v === 0 ? " disabled" : "") + ">↑</button>" +
+                    '<button type="button" class="azce-btn azce-btn-icon" data-op="dn" title="' + escHtml(T("Вниз", "Move down")) + '"' + (v === vis.length - 1 ? " disabled" : "") + ">↓</button>" +
+                    '<button type="button" class="azce-btn azce-btn-icon is-danger" data-op="del" title="' + escHtml(T("Удалить (Ctrl+Z — вернуть)", "Delete (Ctrl+Z to undo)")) + '">✕</button>' +
                   "</div></td>" +
                 "</tr>"
               );
             }
-            if (!rows.length) {
-              wrap.innerHTML = '<div class="azce-empty"><span>' + escHtml(T("Список открытых уровней пуст", "Unlocked level list is empty")) + "</span></div>";
-              return;
-            }
+
             wrap.innerHTML =
               '<table class="azce-table">' +
                 "<thead><tr>" +
                   '<th style="text-align:right;width:36px">#</th>' +
-                  "<th>" + escHtml(T("ID открытого уровня (char[256])", "Unlocked Level ID (char[256])")) + "</th>" +
+                  "<th>ID Castles</th>" +
+                  "<th>" + escHtml(T("Пак (.mis)", "Pack (.mis)")) + "</th>" +
                   "<th>" + escHtml(T("Длина", "Bytes")) + "</th>" +
                   "<th></th>" +
                 "</tr></thead>" +
@@ -1365,55 +2081,180 @@
               "</table>";
           }
 
+          function movePackRow(vpos, op, sourceBtn) {
+            var targetPos = op === "up" ? (vpos - 1) : (vpos + 1);
+            if (targetPos < 0 || targetPos >= visiblePackIndices.length) return;
+            var fromIdx = visiblePackIndices[vpos];
+            var toIdx = visiblePackIndices[targetPos];
+            var oldBtnRect = sourceBtn ? sourceBtn.getBoundingClientRect() : null;
+            var oldScrollTop = wrap.scrollTop;
+
+            flushUndoCoalesce();
+            pushUndo("");
+            var tmp = doc.levels[toIdx];
+            doc.levels[toIdx] = doc.levels[fromIdx];
+            doc.levels[fromIdx] = tmp;
+            ui.activePackIdx = toIdx;
+
+            setDirty(true);
+            renderPackRows(toIdx, "is-moved");
+            wrap.scrollTop = oldScrollTop;
+
+            var newRow = wrap.querySelector('tr[data-idx="' + toIdx + '"]');
+            if (newRow) {
+              var newBtn = newRow.querySelector('button[data-op="' + op + '"]');
+              if (oldBtnRect && newBtn) {
+                var deltaY = newBtn.getBoundingClientRect().top - oldBtnRect.top;
+                if (Math.abs(deltaY) > 0.5) wrap.scrollTop = oldScrollTop + deltaY;
+              }
+              var focusBtn = (newBtn && !newBtn.disabled)
+                ? newBtn
+                : newRow.querySelector('button[data-op="' + (op === "up" ? "dn" : "up") + '"]');
+              if (focusBtn && !focusBtn.disabled) {
+                try { focusBtn.focus({ preventScroll: true }); } catch (_) {}
+              }
+            }
+          }
+
           renderPackRows();
 
-          bodyEl.querySelector("#azcePackCurrent").addEventListener("input", function () {
-            var v = parseInt(this.value, 10);
-            doc.currentPack = Number.isFinite(v) && v >= 0 ? (v >>> 0) : 0;
-            setDirty(true);
-            var statsEl = root.querySelector(".azce-stats");
-            if (statsEl) statsEl.innerHTML = statsHtml();
+          var curSel = bodyEl.querySelector("#azcePackCurrent");
+          if (curSel) {
+            curSel.addEventListener("change", function () {
+              var v = parseInt(this.value, 10);
+              var nextPack = Number.isFinite(v) && v >= 0 ? (v >>> 0) : 0;
+              if (nextPack === doc.currentPack) return;
+              flushUndoCoalesce();
+              pushUndo("");
+              doc.currentPack = nextPack;
+              setDirty(true);
+              renderAll();
+            });
+          }
+
+          var bEditMis = bodyEl.querySelector("#azcePackEditMis");
+          if (bEditMis && curPackObj) {
+            bEditMis.addEventListener("click", function () {
+              if (curPackObj.source === "project" && curPackObj.projectPath && win.AzIde && typeof win.AzIde.openFile === "function") {
+                win.AzIde.openFile(curPackObj.projectPath);
+              } else if (win.AzIde && typeof win.AzIde.openGameFile === "function") {
+                win.AzIde.openGameFile(curPackObj.file);
+              }
+            });
+          }
+
+          var bCreatePack = bodyEl.querySelector("#azcePackCreateBtn");
+          if (bCreatePack) {
+            bCreatePack.addEventListener("click", function () {
+              ui.packCreateOpen = !ui.packCreateOpen;
+              if (ui.packCreateOpen && win.AzPackCodec && typeof win.AzPackCodec.nextPackSuggestion === "function") {
+                var sug = win.AzPackCodec.nextPackSuggestion(discoverPacksList());
+                ui.packNewFile = sug.file;
+                ui.packNewNumId = sug.id;
+                ui.packNewName = sug.name;
+                ui.packNewMenu = sug.new_menu;
+                ui.packNewPreview = sug.preview;
+                ui.packNewCreateMenu = true;
+              }
+              renderAll();
+              var nInp = root.querySelector("#azcePkName");
+              if (nInp) { nInp.focus(); nInp.select(); }
+            });
+          }
+
+          var pkForm = bodyEl.querySelector("#azcePackCreateForm");
+          if (pkForm) {
+            var pkCan = bodyEl.querySelector("#azcePkCancel");
+            if (pkCan) pkCan.addEventListener("click", function () { ui.packCreateOpen = false; renderAll(); });
+            pkForm.addEventListener("submit", function (ev) {
+              ev.preventDefault();
+              if (!win.AzPackCodec || typeof win.AzPackCodec.createNewPack !== "function") return;
+              var res = win.AzPackCodec.createNewPack(win, {
+                file: (bodyEl.querySelector("#azcePkFile").value || "").trim(),
+                id: parseInt(bodyEl.querySelector("#azcePkId").value, 10) || 1,
+                name: (bodyEl.querySelector("#azcePkName").value || "").trim(),
+                new_menu: (bodyEl.querySelector("#azcePkMenu").value || "").trim(),
+                preview: ui.packNewPreview || "textures/menu/newgame.jpg",
+                createMenu: !!bodyEl.querySelector("#azcePkMakeMenu").checked,
+                source: ctx.source
+              });
+              if (!res.ok) {
+                if (typeof ctx.notify === "function") ctx.notify(T("Ошибка создания пака", "Failed to create pack"), res.error, "err");
+                return;
+              }
+              ui.packCreateOpen = false;
+              if (typeof ctx.notify === "function") {
+                ctx.notify(T("Пак создан", "Pack created"), res.file + (res.menuCreated ? (" + " + res.menuFile) : ""), "ok");
+              }
+              var done = function () { renderAll(); };
+              if (res.promise) res.promise.then(done);
+              else done();
+            });
+          }
+
+          var cbAll = bodyEl.querySelector("#azcePackShowAll");
+          if (cbAll) cbAll.addEventListener("change", function () {
+            ui.packShowAll = !!this.checked;
+            renderPackRows();
           });
-          bodyEl.querySelector("#azcePackVer").addEventListener("input", function () {
-            var v = parseInt(this.value, 10);
-            doc.version = Number.isFinite(v) && v >= 0 ? (v >>> 0) : 1;
-            setDirty(true);
-          });
+
           bodyEl.querySelector("#azcePackSearch").addEventListener("input", function () {
             ui.packQuery = this.value;
             renderPackRows();
           });
 
           var newInp = bodyEl.querySelector("#azcePackNewId");
+          var newWrap = bodyEl.querySelector("#azcePackNewWrap");
+          var newDrop = bodyEl.querySelector("#azcePackNewDrop");
+
           function addPackEntry() {
             var val = newInp.value.trim();
-            if (!val) val = "ID_LEVEL_NEW";
+            if (!val) val = "ID_CASTLE_NEW";
+            flushUndoCoalesce();
+            pushUndo("");
             doc.levels.push({ id: val, _raw: null, _dirty: true });
+            var newIdx = doc.levels.length - 1;
             ui.packNewId = "";
-            ui.dirty = true;
-            renderAll();
+            ui.activePackIdx = newIdx;
+            newInp.value = "";
+            closeComboPop();
+            setDirty(true);
+            updateHeaderStats();
+            renderPackRows(newIdx, "is-added");
+            var newTr = wrap.querySelector('tr[data-idx="' + newIdx + '"]');
+            if (newTr) {
+              wrap.scrollTop = wrap.scrollHeight;
+              try { newTr.scrollIntoView({ block: "nearest", behavior: "smooth" }); } catch (_) {}
+            }
           }
-          newInp.addEventListener("input", function () { ui.packNewId = this.value; });
-          newInp.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { ev.preventDefault(); addPackEntry(); } });
+
+          function openNewIdPop(filterTyped) {
+            var items = buildCastleIdSuggestions(filterTyped ? newInp.value : "");
+            openComboPop(newWrap, items, newInp.value, function (chosen) {
+              newInp.value = chosen.value;
+              ui.packNewId = chosen.value;
+            });
+          }
+
+          newInp.addEventListener("input", function () {
+            ui.packNewId = this.value;
+            openNewIdPop(true);
+          });
+          newInp.addEventListener("focus", function () { openNewIdPop(false); });
+          newInp.addEventListener("keydown", function (ev) {
+            if (handleComboNavKey(ev)) return;
+            if (ev.key === "Enter") { ev.preventDefault(); addPackEntry(); }
+          });
+          if (newDrop) newDrop.addEventListener("mousedown", function (ev) {
+            ev.preventDefault();
+            if (popEl && popState && popState.anchor === newWrap) closeComboPop();
+            else { newInp.focus(); openNewIdPop(false); }
+          });
           bodyEl.querySelector("#azcePackAdd").addEventListener("click", addPackEntry);
 
-          bodyEl.querySelector("#azcePackUnlockStd").addEventListener("click", function () {
-            var existing = {};
-            doc.levels.forEach(function (it) { existing[it.id] = true; });
-            var added = 0;
-            STANDARD_PACK_LEVELS.forEach(function (id) {
-              if (!existing[id]) {
-                doc.levels.push({ id: id, _raw: null, _dirty: true });
-                added++;
-              }
-            });
-            if (added > 0) {
-              ui.dirty = true;
-              renderAll();
-            } else if (ctx.notify) {
-              ctx.notify(T("Все 8 уже открыты", "All 8 already unlocked"), ctx.path, "info");
-            }
-          });
+          wrap.addEventListener("scroll", function () {
+            if (popEl && popState && popState.anchor !== newWrap) closeComboPop();
+          }, { passive: true });
 
           wrap.addEventListener("input", function (ev) {
             var el = ev.target;
@@ -1423,28 +2264,115 @@
             var idx = parseInt(tr.getAttribute("data-idx"), 10);
             var item = doc.levels[idx];
             if (!item) return;
+            pushUndo("pack:" + idx);
             item.id = el.value;
             item._dirty = true;
             var bEl = tr.querySelector("[data-blen]");
             if (bEl) bEl.textContent = encodeCp1251(item.id).length + "/255";
+            var cell = el.closest(".azce-combo-cell") || el;
+            openComboPop(cell, buildCastleIdSuggestions(el.value), el.value, function (chosen) {
+              flushUndoCoalesce();
+              pushUndo("");
+              item.id = chosen.value;
+              item._dirty = true;
+              el.value = chosen.value;
+              if (bEl) bEl.textContent = encodeCp1251(item.id).length + "/255";
+              setDirty(true);
+              renderPackRows();
+            });
             setDirty(true);
           });
 
+          wrap.addEventListener("focusout", function () { flushUndoCoalesce(); });
+
+          wrap.addEventListener("keydown", function (ev) {
+            if (handleComboNavKey(ev)) return;
+          });
+
+          wrap.addEventListener("change", function (ev) {
+            var sel = ev.target;
+            if (!sel || !sel.getAttribute("data-pack-move")) return;
+            var tr = sel.closest("tr[data-idx]");
+            if (!tr) return;
+            var idx = parseInt(tr.getAttribute("data-idx"), 10);
+            var item = doc.levels[idx];
+            if (!item) return;
+            var prevPack = parseInt(sel.getAttribute("data-prev-pack"), 10);
+            var nextPack = parseInt(sel.value, 10);
+            if (!Number.isFinite(nextPack) || nextPack < 0 || nextPack === prevPack) return;
+            if (!win.AzPackCodec || typeof win.AzPackCodec.moveCastleBetweenPacks !== "function") return;
+            var res = win.AzPackCodec.moveCastleBetweenPacks(win, item.id, prevPack, nextPack);
+            if (!res.ok) {
+              sel.value = String(prevPack);
+              if (typeof ctx.notify === "function") {
+                ctx.notify(
+                  T("Не удалось перенести замок", "Failed to move castle"),
+                  res.sameMenu
+                    ? T("Оба пака используют один и тот же $new_menu (" + res.error.replace(/^.*\(([^)]+)\).*$/, "$1") + "). Задай отдельный файл меню в редакторе пака.", res.error)
+                    : res.error,
+                  "warn"
+                );
+              }
+              return;
+            }
+            var oldScroll = wrap.scrollTop;
+            if (typeof ctx.notify === "function") {
+              var route = res.fromFile ? (res.fromFile + " → " + res.toFile) : ("→ " + res.toFile);
+              ctx.notify(T("Замок перенесён в пак", "Castle moved to pack"), item.id + " (" + route + ")", "ok");
+            }
+            renderPackRows();
+            updateHeaderStats();
+            wrap.scrollTop = oldScroll;
+          });
+
           wrap.addEventListener("click", function (ev) {
+            var dropBtn = ev.target.closest("button[data-packid-drop]");
+            if (dropBtn) {
+              ev.preventDefault();
+              var cell = dropBtn.closest(".azce-combo-cell");
+              var inp = cell && cell.querySelector("input[data-pack-id]");
+              var trD = dropBtn.closest("tr[data-idx]");
+              if (inp && trD) {
+                if (popEl && popState && popState.anchor === cell) {
+                  closeComboPop();
+                } else {
+                  var rIdx = parseInt(trD.getAttribute("data-idx"), 10);
+                  inp.focus();
+                  openComboPop(cell, buildCastleIdSuggestions(""), inp.value, function (chosen) {
+                    var it = doc.levels[rIdx];
+                    if (!it) return;
+                    flushUndoCoalesce();
+                    pushUndo("");
+                    it.id = chosen.value;
+                    it._dirty = true;
+                    setDirty(true);
+                    renderPackRows();
+                  });
+                }
+              }
+              return;
+            }
             var btn = ev.target.closest("button[data-op]");
             if (!btn) return;
             var tr = btn.closest("tr[data-idx]");
             if (!tr) return;
             var idx = parseInt(tr.getAttribute("data-idx"), 10);
+            var vpos = parseInt(tr.getAttribute("data-vpos"), 10);
             var op = btn.getAttribute("data-op");
-            if (op === "del") doc.levels.splice(idx, 1);
-            else if (op === "up" && idx > 0) {
-              var u = doc.levels[idx - 1]; doc.levels[idx - 1] = doc.levels[idx]; doc.levels[idx] = u;
-            } else if (op === "dn" && idx < doc.levels.length - 1) {
-              var d = doc.levels[idx + 1]; doc.levels[idx + 1] = doc.levels[idx]; doc.levels[idx] = d;
-            } else return;
-            ui.dirty = true;
-            renderAll();
+            if (op === "del") {
+              var oldScroll = wrap.scrollTop;
+              flushUndoCoalesce();
+              pushUndo("");
+              doc.levels.splice(idx, 1);
+              if (ui.activePackIdx === idx) ui.activePackIdx = -1;
+              setDirty(true);
+              updateHeaderStats();
+              renderPackRows();
+              wrap.scrollTop = oldScroll;
+              try { box.focus({ preventScroll: true }); } catch (_) {}
+            } else if (op === "up" || op === "dn") {
+              movePackRow(vpos, op, btn);
+            }
           });
         }
 
@@ -1548,52 +2476,56 @@
                         '<button type="button" class="azce-btn" data-msop="hex" data-msidx="' + idx + '">' + (open ? "▾ Hex" : "▸ Hex") + "</button>" +
                         '<button type="button" class="azce-btn" data-msop="exp" data-msidx="' + idx + '">↓ .bin</button>' +
                         '<button type="button" class="azce-btn" data-msop="rep" data-msidx="' + idx + '">' + escHtml(T("Заменить...", "Replace...")) + "</button>" +
-                        '<button type="button" class="azce-btn is-danger" data-msop="del" data-msidx="' + idx + '">✕</button>' +
+                        '<button type="button" class="azce-btn azce-btn-icon is-danger" data-msop="del" data-msidx="' + idx + '">✕</button>' +
                       "</div>" +
                     "</div>" +
-                    (open ? ('<div class="gfs-hex-body" style="border-radius:5px;background:rgba(2,6,16,0.72);border:1px solid rgba(148,163,184,0.14)">' + formatHexPage(sec.data, 0, 512) + "</div>") : "") +
+                    (open ? ('<div class="azce-mod-hex">' + formatHexPage(sec.data, 0, Math.min(sec.data.length, 512)) + "</div>") : "") +
                   "</div>"
                 );
               }).join("") + "</div>")
-            : ('<div class="azce-notice"><span>' + escHtml(T("Пользовательских бинарных секций модов нет.", "No custom mod binary sections.")) + "</span></div>");
+            : ('<div class="azce-notice"><span>' + escHtml(T("Дополнительных бинарных секций модов нет.", "No extra mod binary sections.")) + "</span></div>");
 
           bodyEl.innerHTML =
             '<div class="azce-scroll">' +
               '<div class="azce-section">' +
                 '<div class="azce-section-head">' +
-                  '<span class="azce-section-title">' + escHtml(T("Заголовок слота (ASF · 0x0000..0x076F)", "Slot header (ASF · 0x0000..0x076F)")) + "</span>" +
+                  '<span class="azce-section-title">' + escHtml(T("Заголовок слота (ASF · 0x770 байт)", "Save slot header (ASF · 0x770 bytes)")) + "</span>" +
                   '<button type="button" class="azce-btn" data-jump-hex="0">Hex 0x0000</button>' +
                 "</div>" +
                 '<div class="azce-form-grid">' +
                   '<div class="azce-field">' +
-                    '<label class="azce-label">' + escHtml(T("Название слота (CP1251)", "Slot caption (CP1251)")) + ' <code id="azceCapLen">0x03 · ' + capLen + '/64</code></label>' +
-                    '<input type="text" class="azce-input is-mono" id="azceSaveCaption" maxlength="64" value="' + escHtml(doc.caption) + '">' +
+                    '<label class="azce-label">' + escHtml(T("Подпись (CP1251)", "Caption (CP1251)")) + ' <code id="azceCapLen">0x03 · ' + capLen + '/64</code></label>' +
+                    '<input type="text" class="azce-input" id="azceSaveCaption" maxlength="64" value="' + escHtml(doc.caption) + '">' +
                   "</div>" +
                   '<div class="azce-field">' +
-                    '<label class="azce-label">' + escHtml(T("Версия формата", "Format version")) + ' <code>0x44 · uint32</code></label>' +
+                    '<label class="azce-label">' + escHtml(T("Версия формата", "Format version")) + " <code>0x44 · uint32</code></label>" +
                     '<input type="number" min="0" step="1" class="azce-input is-mono" id="azceSaveVersion" value="' + escHtml(doc.version) + '">' +
                   "</div>" +
                   '<div class="azce-field is-wide">' +
-                    '<label class="azce-label">' + escHtml(T("Путь уровня (в заголовке)", "Level path (header)")) + ' <code id="azceLvlLen">0x48 · ' + lvlLen + '/255</code></label>' +
+                    '<label class="azce-label">' +
+                      "<span>" + escHtml(T("Скрипт уровня (заголовок)", "Level script (header)")) + "</span>" +
+                      '<span style="display:inline-flex;align-items:center;gap:8px">' +
+                        (doc.hasBodyLevel
+                          ? ('<label class="azce-check-label"><input type="checkbox" id="azceSaveSyncLvl"' + (ui.syncSaveLevel ? " checked" : "") + "> " + escHtml(T("Синхр. с 0x0770", "Sync with 0x0770")) + "</label>")
+                          : "") +
+                        '<code id="azceLvlLen">0x48 · ' + lvlLen + "/255</code>" +
+                      "</span>" +
+                    "</label>" +
                     '<input type="text" class="azce-input is-mono" id="azceSaveHdrLevel" maxlength="255" value="' + escHtml(doc.headerLevel) + '">' +
-                    (doc.hasBodyLevel
-                      ? ('<label class="azce-check-label" style="margin-top:2px"><input type="checkbox" id="azceSaveSyncLvl"' + (ui.syncSaveLevel ? " checked" : "") + "> " +
-                          escHtml(T("Синхронизировать с путём уровня в секции 0x0770", "Keep synced with level path at 0x0770")) + "</label>")
-                      : "") +
                   "</div>" +
                 "</div>" +
                 hdrStringsHtml +
               "</div>" +
               '<div class="azce-section">' +
                 '<div class="azce-section-head">' +
-                  '<span class="azce-section-title">' + escHtml(T("Тело сохранения (0x0770+)", "Save body (0x0770+)")) + "</span>" +
+                  '<span class="azce-section-title">' + escHtml(T("Тело уровня", "Level body")) + "</span>" +
                 "</div>" +
                 bodyBlockHtml +
               "</div>" +
               '<div class="azce-section">' +
                 '<div class="azce-section-head">' +
                   '<span class="azce-section-title">AMODSAVE · azforge.levelchanges</span>' +
-                  '<button type="button" class="azce-btn is-primary" id="azceLcAdd">+ ' + escHtml(T("Запись", "Add entry")) + "</button>" +
+                  '<button type="button" class="azce-btn is-primary" id="azceLcAdd">+ ' + escHtml(T("Флаг", "Add flag")) + "</button>" +
                 "</div>" +
                 lcBodyHtml +
               "</div>" +
@@ -1609,6 +2541,7 @@
 
           var capInp = bodyEl.querySelector("#azceSaveCaption");
           if (capInp) capInp.addEventListener("input", function () {
+            pushUndo("save:cap");
             doc.caption = this.value;
             doc._captionDirty = true;
             var cl = bodyEl.querySelector("#azceCapLen");
@@ -1617,6 +2550,7 @@
           });
           var verInp = bodyEl.querySelector("#azceSaveVersion");
           if (verInp) verInp.addEventListener("input", function () {
+            pushUndo("save:ver");
             var v = parseInt(this.value, 10);
             doc.version = Number.isFinite(v) && v >= 0 ? (v >>> 0) : 1;
             doc._versionDirty = true;
@@ -1627,6 +2561,7 @@
           var hLvl = bodyEl.querySelector("#azceSaveHdrLevel");
           var bLvl = bodyEl.querySelector("#azceSaveBodyLevel");
           if (hLvl) hLvl.addEventListener("input", function () {
+            pushUndo("save:hlvl");
             doc.headerLevel = this.value;
             doc._headerLevelDirty = true;
             var ll = bodyEl.querySelector("#azceLvlLen");
@@ -1639,6 +2574,7 @@
             setDirty(true);
           });
           if (bLvl) bLvl.addEventListener("input", function () {
+            pushUndo("save:blvl");
             doc.bodyLevel = this.value;
             doc._bodyLevelDirty = true;
             setDirty(true);
@@ -1646,12 +2582,14 @@
           var cx = bodyEl.querySelector("#azceSaveCurX");
           var cy = bodyEl.querySelector("#azceSaveCurY");
           if (cx) cx.addEventListener("input", function () {
+            pushUndo("save:cx");
             var v = parseInt(this.value, 10);
             doc.cursorX = Number.isFinite(v) ? (v | 0) : 0;
             doc._cursorDirty = true;
             setDirty(true);
           });
           if (cy) cy.addEventListener("input", function () {
+            pushUndo("save:cy");
             var v = parseInt(this.value, 10);
             doc.cursorY = Number.isFinite(v) ? (v | 0) : 0;
             doc._cursorDirty = true;
@@ -1660,6 +2598,8 @@
 
           var lcAdd = bodyEl.querySelector("#azceLcAdd");
           if (lcAdd) lcAdd.addEventListener("click", function () {
+            flushUndoCoalesce();
+            pushUndo("");
             doc.levelChanges.push({
               owner: "my.mod",
               level: doc.headerLevel || STANDARD_SCORE_LEVELS[0],
@@ -1680,6 +2620,7 @@
               var row = doc.levelChanges[idx];
               if (!row) return;
               var f = this.getAttribute("data-lcf");
+              pushUndo("lc:" + idx + ":" + f);
               if (f === "value") {
                 var n = parseInt(this.value, 10);
                 row.value = Number.isFinite(n) ? (n | 0) : 0;
@@ -1693,6 +2634,8 @@
           var lcDels = bodyEl.querySelectorAll("[data-lcdel]");
           for (var d = 0; d < lcDels.length; d++) {
             lcDels[d].addEventListener("click", function () {
+              flushUndoCoalesce();
+              pushUndo("");
               var idx = parseInt(this.getAttribute("data-lcdel"), 10);
               doc.levelChanges.splice(idx, 1);
               doc._trailerDirty = true;
@@ -1712,6 +2655,8 @@
                 return;
               }
               f.arrayBuffer().then(function (ab) {
+                flushUndoCoalesce();
+                pushUndo("");
                 var u8 = new Uint8Array(ab);
                 if (pendingMsTarget >= 0 && doc.modSections[pendingMsTarget]) {
                   doc.modSections[pendingMsTarget].data = u8;
@@ -1739,6 +2684,7 @@
               var idx = parseInt(this.getAttribute("data-msid"), 10);
               var sec = doc.modSections[idx];
               if (!sec) return;
+              pushUndo("ms:" + idx);
               sec.id = this.value;
               sec._idDirty = true;
               doc._trailerDirty = true;
@@ -1764,6 +2710,8 @@
                 fileInp.value = "";
                 fileInp.click();
               } else if (op === "del") {
+                flushUndoCoalesce();
+                pushUndo("");
                 doc.modSections.splice(idx, 1);
                 if (ui.expandedModIdx === idx) ui.expandedModIdx = -1;
                 doc._trailerDirty = true;
@@ -1782,6 +2730,7 @@
         }
 
         function renderAll() {
+          closeComboPop();
           var bytes = currentBytes();
           root.innerHTML =
             renderHeaderHtml(bytes.length) +
@@ -1806,9 +2755,25 @@
         renderAll();
 
         return {
+          onActivate: function () {
+            syncRuntimeNotice();
+            if (doc.format === "packs" && ui.tab === "editor" && !ui.packCreateOpen) {
+              var prevSc = getScrollContainer();
+              var keepScroll = prevSc ? prevSc.scrollTop : 0;
+              renderAll();
+              var nextSc = getScrollContainer();
+              if (nextSc) nextSc.scrollTop = keepScroll;
+            }
+          },
+          onDeactivate: function () {
+            closeComboPop();
+          },
           onI18n: function () { renderAll(); },
           dispose: function () {
+            closeComboPop();
             document.removeEventListener("keydown", onKeyDown);
+            document.removeEventListener("mousedown", onDocPointerDown, true);
+            win.removeEventListener("az-runtime-state", onRuntimeState);
             if (typeof ctx.onDirtyChange === "function") ctx.onDirtyChange(false);
           }
         };

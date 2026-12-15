@@ -133,7 +133,7 @@
       return true;
     }
     if (u8.byteLength > MAX_TEXT_BYTES) return true;
-    if (ext === ".txt" || ext === ".cfg" || ext === ".log" || ext === ".ini" ||
+    if (ext === ".txt" || ext === ".cfg" || ext === ".log" || ext === ".ini" || ext === ".mis" ||
         ext === ".json" || ext === ".xml" || ext === ".h" || ext === ".hpp" ||
         ext === ".c" || ext === ".cpp" || ext === ".ps" || ext === ".vs" || ext === ".lepka") {
       // Still guard against embedded NUL bytes
@@ -258,6 +258,7 @@
     dirActivity: {},    // dirLower -> { lastKind, lastAt, count }
     originals: {},      // rel -> Uint8Array | null (null means created by user in inspector)
     edited: {},         // rel -> true
+    protectedOnQuit: {},// relLow -> { rel, bytes } (preserves saves edited while game is running)
     encodings: {},      // rel -> "utf-8" | "windows-1251" | "latin1"
     modOverrides: {},   // relLower -> true (live /mod_files/ contents)
     files: [],          // [{ rel, relLow, size }]
@@ -807,12 +808,55 @@
     return out;
   }
 
+  function isProtectedSaveRel(clean) {
+    var low = String(clean || "").toLowerCase();
+    return low === "scores.dat" || low === "packs.sav";
+  }
+
+  function protectAfterQuit(rel, bytes) {
+    if (!rel || !bytes) return;
+    var clean = relOf("/" + rel);
+    if (!clean) return;
+    var copy = bytes instanceof Uint8Array ? new Uint8Array(bytes) : new Uint8Array(bytes);
+    state.protectedOnQuit[clean.toLowerCase()] = { rel: clean, bytes: copy };
+  }
+
+  function restoreProtectedAfterQuit() {
+    var keys = Object.keys(state.protectedOnQuit);
+    if (!keys.length || !state.FS) return [];
+    var restored = [];
+    for (var i = 0; i < keys.length; i++) {
+      var entry = state.protectedOnQuit[keys[i]];
+      if (!entry || !entry.rel || !entry.bytes) continue;
+      if (writeBytesInternal(entry.rel, entry.bytes)) {
+        restored.push(entry.rel);
+      }
+    }
+    state.protectedOnQuit = {};
+    return restored;
+  }
+
+  function clearProtectedAfterQuit() {
+    state.protectedOnQuit = {};
+  }
+
+  function hasProtectedAfterQuit(rel) {
+    if (!rel) return Object.keys(state.protectedOnQuit).length > 0;
+    return !!state.protectedOnQuit[relOf("/" + rel).toLowerCase()];
+  }
+
   function writeBytes(rel, u8) {
     if (!state.FS || !rel) return false;
     var clean = relOf("/" + rel);
     snapshotOriginal(clean);
     var arr = u8 instanceof Uint8Array ? u8 : new Uint8Array(u8);
-    return writeBytesInternal(clean, arr);
+    var ok = writeBytesInternal(clean, arr);
+    if (ok && isProtectedSaveRel(clean) &&
+        window.AzPlaygroundRuntime && typeof window.AzPlaygroundRuntime.isGameRunning === "function" &&
+        window.AzPlaygroundRuntime.isGameRunning()) {
+      protectAfterQuit(clean, arr);
+    }
+    return ok;
   }
 
   function writeBytesInternal(clean, bytes) {
@@ -886,6 +930,15 @@
     if (ok) {
       delete state.originals[clean];
       delete state.edited[clean];
+      if (isProtectedSaveRel(clean)) {
+        if (!deleted && orig instanceof Uint8Array &&
+            window.AzPlaygroundRuntime && typeof window.AzPlaygroundRuntime.isGameRunning === "function" &&
+            window.AzPlaygroundRuntime.isGameRunning()) {
+          protectAfterQuit(clean, orig);
+        } else {
+          delete state.protectedOnQuit[clean.toLowerCase()];
+        }
+      }
       state.treeDirty = true;
       state.treeUiDirty = true;
       flushUi();
@@ -980,6 +1033,7 @@
     if (ext === ".bmp" || ext === ".png" || ext === ".jpg" || ext === ".jpeg" || ext === ".tga" || ext === ".webp") return { cls: "ic-img", txt: "IMG" };
     if (ext === ".wav" || ext === ".ogg" || ext === ".mp3") return { cls: "ic-snd", txt: "SND" };
     if (ext === ".cfg" || ext === ".ini") return { cls: "ic-cfg", txt: "CFG" };
+    if (ext === ".mis") return { cls: "ic-cfg", txt: "MIS" };
     if (ext === ".log") return { cls: "ic-log", txt: "LOG" };
     if (ext === ".txt") return { cls: "ic-scr", txt: "TXT" };
     return { cls: "ic-txt", txt: ext ? ext.slice(1, 4).toUpperCase() : "BIN" };
@@ -1672,6 +1726,10 @@
     readFileBytes: readFileBytes,
     writeText: writeText,
     writeBytes: writeBytes,
+    protectAfterQuit: protectAfterQuit,
+    restoreProtectedAfterQuit: restoreProtectedAfterQuit,
+    clearProtectedAfterQuit: clearProtectedAfterQuit,
+    hasProtectedAfterQuit: hasProtectedAfterQuit,
     createNewFile: createNewFile,
     revertFile: revertFile,
     deleteFile: deleteFile,

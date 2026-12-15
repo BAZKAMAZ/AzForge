@@ -95,6 +95,7 @@
     dialog:    { ru: "AzScript · Диалог",   en: "AzScript · Dialog", badge: "DLG" },
     level:       { ru: "AzScript · Уровень",  en: "AzScript · Level", badge: "LEVEL" },
     room_source: { ru: "AzScript · Комната",  en: "AzScript · Room",  badge: "ROOM" },
+    pack:        { ru: "AzScript · Пак карт", en: "AzScript · Map Pack", badge: "PACK" },
     script:      { ru: "AzScript",            en: "AzScript", badge: "SCRIPT" },
     plain:     { ru: "Текст",               en: "Text", badge: "TXT" }
   };
@@ -113,8 +114,9 @@
 
   function detectTextKind(path, text) {
     var raw = String(text == null ? "" : text);
+    var isMisPath = /\.mis$/i.test(String(path || ""));
     if (!raw || raw.indexOf("$") === -1) {
-      return makeKindResult("plain", []);
+      return makeKindResult(isMisPath ? "pack" : "plain", []);
     }
     var sample = raw.length > 262144 ? raw.slice(0, 262144) : raw;
     var clean = stripAzComments(sample);
@@ -172,6 +174,11 @@
     if (has("rooms") && (has("maze") || has("room"))) return makeKindResult("level", tokens);
     if (has("geometry") && (has("statics") || /^\s*\$row\s+"/m.test(clean))) return makeKindResult("room_source", tokens);
     if (tokens.length > 0) return makeKindResult("script", tokens);
+
+    var isMisPath = /\.mis$/i.test(String(path || ""));
+    if (isMisPath || (/^\s*\$new_menu\s+"/m.test(clean) && (/^\s*\$name\s+"/m.test(clean) || /^\s*\$id\s+\d+/m.test(clean) || /^\s*\$preview\s+"/m.test(clean)))) {
+      return makeKindResult("pack", []);
+    }
 
     // Flat AzScript directives without braces (require >= 2 lines starting with "$ident ")
     var dirMatches = noStr.match(/^\s*\$[a-zA-Z_][a-zA-Z0-9_]*[ \t]+[^\r\n]+$/gm);

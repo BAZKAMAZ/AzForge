@@ -712,6 +712,18 @@
     return "";
   }
 
+  function notifyRuntimeStateChanged() {
+    try {
+      window.dispatchEvent(new CustomEvent("az-runtime-state", {
+        detail: {
+          running: !!(runtimeState.engineInited && !runtimeState.inLauncher && !runtimeState.faulted),
+          inLauncher: !!(runtimeState.inLauncher && !runtimeState.faulted),
+          faulted: !!runtimeState.faulted
+        }
+      }));
+    } catch (_) {}
+  }
+
   function renderWin32Dialog(st) {
     var layer = $("#launcherLayer");
     var client = $("#launcherClientArea");
@@ -719,15 +731,25 @@
       runtimeState.activeDialog = null;
       runtimeState.inLauncher = false;
       layer.classList.add("hidden");
+      notifyRuntimeStateChanged();
       return;
     }
 
     runtimeState.activeDialog = st;
     runtimeState.inLauncher = true;
     layer.classList.remove("hidden");
+    notifyRuntimeStateChanged();
     if (restartAfterConfig && st.templateId === 102) {
       restartAfterConfig = false;
       queueDialogCmd(1012, 0, 0);
+    } else if (autoPlayNextLauncher && st.templateId === 102) {
+      autoPlayNextLauncher = false;
+      if (!runtimeState.audioMounted && audioMountPromise) {
+        audioMountPromise.then(function () { queueDialogCmd(1011, 0, 0); })
+          .catch(function () { queueDialogCmd(1011, 0, 0); });
+      } else {
+        queueDialogCmd(1011, 0, 0);
+      }
     }
 
     if (st.templateId === 102 && !runtimeState.autoRanOnce && AUTO_RUN_MOD) {
@@ -990,6 +1012,10 @@
           }
         }
         runtimeState.engineInited = true;
+        if (window.AzGameFs && typeof window.AzGameFs.clearProtectedAfterQuit === "function") {
+          window.AzGameFs.clearProtectedAfterQuit();
+        }
+        notifyRuntimeStateChanged();
         if (runtimeState.pendingPostBootAction) {
           var act = runtimeState.pendingPostBootAction;
           runtimeState.pendingPostBootAction = null;
@@ -1021,6 +1047,13 @@
     runtimeState.inLauncher = true;
     activeBootPhase = "";
     activeBootTookStageLoad = false;
+    if (window.AzGameFs && typeof window.AzGameFs.restoreProtectedAfterQuit === "function") {
+      var restored = window.AzGameFs.restoreProtectedAfterQuit();
+      if (restored && restored.length) {
+        appendLog("[MEMFS] Preserved edited " + restored.join(", ") + " across game shutdown.", "ok");
+      }
+    }
+    notifyRuntimeStateChanged();
     if ($("#statScene")) $("#statScene").textContent = T("Стартовый лаунчер", "Start Launcher");
     appendLog("[Engine] Returned to Start Launcher.", "ok");
     setTimeout(startBootLauncher, 60);
@@ -1059,6 +1092,36 @@
   var buildSeq = 0;
   var mountedResmodCount = 0;
   var restartAfterConfig = false;
+  var autoPlayNextLauncher = false;
+
+  window.AzPlaygroundRuntime = {
+    isGameRunning: function () {
+      return !!(runtimeState.engineInited && !runtimeState.inLauncher && !runtimeState.faulted);
+    },
+    isInLauncher: function () {
+      return !!(runtimeState.inLauncher && !runtimeState.faulted);
+    },
+    restartGame: function (autoPlay) {
+      if (runtimeState.faulted) return false;
+      if (runtimeState.engineInited && canCallWasmSync()) {
+        autoPlayNextLauncher = !!autoPlay;
+        ccallInt("AzPlayground_RequestReturnToLauncher", [], []);
+        return true;
+      }
+      if (runtimeState.inLauncher && runtimeState.activeDialog && runtimeState.activeDialog.templateId === 102) {
+        if (autoPlay) {
+          if (!runtimeState.audioMounted && audioMountPromise) {
+            audioMountPromise.then(function () { queueDialogCmd(1011, 0, 0); })
+              .catch(function () { queueDialogCmd(1011, 0, 0); });
+          } else {
+            queueDialogCmd(1011, 0, 0);
+          }
+        }
+        return true;
+      }
+      return false;
+    }
+  };
 
   function setStagedMod(path, phase, byteSize, prefix, takesStageLoad) {
     var old = stagedModPath;

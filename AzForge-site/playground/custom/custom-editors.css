@@ -6134,3 +6134,494 @@ body[data-theme="light"] .azmn-sc-box {
 body[data-theme="light"] .azmn-sc-code { color: #334155; }
 body[data-theme="light"] .azmn-sc-key { color: #6d28d9; }
 body[data-theme="light"] .azmn-sc-str { color: #b45309; }
+
+
+/* ==========================================================================
+   Runtime Notice Bar, Editable Combobox Popovers & Pack (.mis) Editor
+   ========================================================================== */
+
+.azce-runtime-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  padding: 5px 10px;
+  border-bottom: 1px solid rgba(56, 189, 248, 0.24);
+  background: rgba(14, 165, 233, 0.1);
+  color: #bae6fd;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.azce-runtime-bar.hidden {
+  display: none !important;
+}
+
+.azce-table tbody tr.is-active-row td {
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.azce-table tbody tr.is-moved td {
+  animation: azceRowPulse 0.45s ease-out;
+}
+
+.azce-table tbody tr.is-added td {
+  animation: azceRowAddPulse 0.7s ease-out;
+}
+
+@keyframes azceRowPulse {
+  0% { background: rgba(56, 189, 248, 0.24); }
+  100% { background: rgba(56, 189, 248, 0.08); }
+}
+
+@keyframes azceRowAddPulse {
+  0% { background: rgba(34, 197, 94, 0.26); }
+  100% { background: rgba(56, 189, 248, 0.08); }
+}
+
+.azce-btn-icon:focus-visible {
+  outline: none;
+  border-color: rgba(56, 189, 248, 0.85);
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.28);
+  background: rgba(56, 189, 248, 0.2);
+}
+
+.azce-castle-picker {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 205px;
+  max-width: 270px;
+  flex: 0 1 240px;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(2, 6, 18, 0.68);
+}
+
+.azce-castle-picker:focus-within {
+  border-color: rgba(56, 189, 248, 0.72);
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.14);
+}
+
+.azce-castle-picker .azce-castle-inp {
+  border: 0;
+  background: transparent;
+  box-shadow: none !important;
+  flex: 1 1 0;
+  height: 23px;
+  padding: 0 6px;
+}
+
+.azce-combo-cell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.azce-combo-cell .azce-cell-input,
+.azce-combo-cell .azce-input {
+  padding-right: 22px;
+}
+
+.azce-combo-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 21px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 11px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.azce-combo-cell .azce-combo-btn {
+  position: absolute;
+  right: 1px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.azce-combo-btn:hover {
+  color: #e2e8f0;
+  background: rgba(148, 163, 184, 0.16);
+}
+
+.azce-combo-btn.hidden {
+  display: none !important;
+}
+
+.azce-combo-pop {
+  position: fixed;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: #0b1324;
+  box-shadow: 0 12px 28px rgba(2, 6, 23, 0.65);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.32) rgba(15, 23, 42, 0.45);
+}
+
+.azce-combo-pop::-webkit-scrollbar {
+  width: 7px;
+}
+
+.azce-combo-pop::-webkit-scrollbar-track {
+  background: rgba(8, 13, 25, 0.55);
+}
+
+.azce-combo-pop::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.34);
+  border-radius: 4px;
+}
+
+.azce-combo-opt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #e2e8f0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.azce-combo-opt:hover,
+.azce-combo-opt.is-hi {
+  background: rgba(56, 189, 248, 0.18);
+  color: #f0f9ff;
+}
+
+.azce-combo-opt.is-selected {
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.azce-combo-opt.is-action {
+  color: #7dd3fc;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+  margin-top: 2px;
+  padding-top: 6px;
+}
+
+.azce-combo-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+}
+
+.azce-combo-main {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.azce-combo-meta {
+  color: #94a3b8;
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+.azce-combo-chk {
+  color: #38bdf8;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.azce-cell-select {
+  width: 100%;
+  min-width: 0;
+  height: 23px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: rgba(2, 6, 18, 0.56);
+  color: var(--text, #f1f5f9);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  outline: none;
+  cursor: pointer;
+}
+
+.azce-cell-select:hover {
+  border-color: rgba(148, 163, 184, 0.42);
+}
+
+.azce-cell-select:focus {
+  border-color: rgba(56, 189, 248, 0.72);
+}
+
+/* Pack Editor (.mis) & Inline Pack Creator */
+.azpk-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 8px;
+}
+
+.azpk-card {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: rgba(15, 23, 42, 0.54);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+  min-width: 0;
+}
+
+.azpk-card:hover {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(30, 41, 59, 0.65);
+}
+
+.azpk-card.is-current {
+  border-color: rgba(56, 189, 248, 0.72);
+  background: rgba(14, 165, 233, 0.12);
+}
+
+.azpk-card-thumb {
+  width: 44px;
+  height: 44px;
+  border-radius: 5px;
+  overflow: hidden;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(2, 6, 23, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.azpk-card-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.azpk-thumb-ph {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: #64748b;
+}
+
+.azpk-card-info {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.azpk-card-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.azpk-card-idx {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: #7dd3fc;
+  flex-shrink: 0;
+}
+
+.azpk-card-name {
+  font-weight: 600;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.azpk-card-sub {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: #94a3b8;
+}
+
+.azpk-card-del {
+  flex-shrink: 0;
+}
+
+.azpk-create-box {
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border-radius: 7px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(14, 165, 233, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.azpk-create-head,
+.azpk-create-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.azpk-inline-create {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  border-bottom: 1px solid rgba(56, 189, 248, 0.25);
+  background: rgba(14, 165, 233, 0.08);
+  flex-shrink: 0;
+}
+
+.azpk-prop-layout {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.azpk-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.azpk-input-row .azce-input {
+  flex: 1 1 0;
+}
+
+.azpk-preview-box {
+  width: 152px;
+  flex-shrink: 0;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(2, 6, 23, 0.65);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.azpk-preview-box img {
+  width: 152px;
+  height: 120px;
+  object-fit: cover;
+  display: block;
+}
+
+.azpk-preview-empty {
+  height: 120px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #64748b;
+  font-size: 11px;
+}
+
+.azpk-preview-cap {
+  padding: 5px 7px;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: #94a3b8;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Light theme overrides for Combobox, Runtime Bar & Pack Editor */
+body[data-theme="light"] .azce-runtime-bar {
+  background: rgba(2, 132, 199, 0.09);
+  border-bottom-color: rgba(2, 132, 199, 0.24);
+  color: #0369a1;
+}
+
+body[data-theme="light"] .azce-castle-picker {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.2);
+}
+
+body[data-theme="light"] .azce-combo-btn {
+  color: #64748b;
+}
+
+body[data-theme="light"] .azce-combo-btn:hover {
+  color: #0f172a;
+  background: rgba(15, 23, 42, 0.08);
+}
+
+body[data-theme="light"] .azce-combo-pop {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.18);
+  box-shadow: 0 12px 26px rgba(15, 23, 42, 0.16);
+}
+
+body[data-theme="light"] .azce-combo-opt {
+  color: #0f172a;
+}
+
+body[data-theme="light"] .azce-combo-opt:hover,
+body[data-theme="light"] .azce-combo-opt.is-hi {
+  background: rgba(2, 132, 199, 0.12);
+  color: #0369a1;
+}
+
+body[data-theme="light"] .azce-combo-opt.is-selected {
+  background: rgba(2, 132, 199, 0.08);
+}
+
+body[data-theme="light"] .azce-combo-opt.is-action {
+  color: #0284c7;
+}
+
+body[data-theme="light"] .azce-cell-select {
+  background: #ffffff;
+  color: #0f172a;
+  border-color: rgba(15, 23, 42, 0.2);
+}
+
+body[data-theme="light"] .azpk-card {
+  background: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.14);
+}
+
+body[data-theme="light"] .azpk-card.is-current {
+  background: rgba(2, 132, 199, 0.1);
+  border-color: rgba(2, 132, 199, 0.65);
+}
+
+body[data-theme="light"] .azpk-card-idx {
+  color: #0284c7;
+}
+
+body[data-theme="light"] .azpk-preview-box {
+  background: #f1f5f9;
+  border-color: rgba(15, 23, 42, 0.16);
+}
