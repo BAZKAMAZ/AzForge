@@ -41,6 +41,7 @@
 #include "src/Core/ForgeSubsystems.h"
 #include "src/Core/ForgeVersion.h"
 #include "src/Game/D3d8Hook.h"
+#include "src/Game/GameAddresses.h"
 #include "src/Game/GameFunctions.h"
 #include "src/Game/GameModule.h"
 #include "src/Game/GameSymbols.h"
@@ -49,6 +50,7 @@
 
 #include <dlfcn.h>
 #include <string>
+#include <cstring>
 #include <cstdio>
 
 #ifdef __EMSCRIPTEN__
@@ -329,9 +331,87 @@ int WasmForge_GetSubsystemCount()
     return g_installedCount;
 }
 
+namespace
+{
+    bool TryHandleMenuShowCommand(const char* cmdLine)
+    {
+        using namespace Forge;
+        const char* p = cmdLine;
+        while (*p == ' ' || *p == '\t') ++p;
+        if (std::strncmp(p, "m_show", 6) != 0) return false;
+        p += 6;
+        if (*p != ' ' && *p != '\t') return false;
+        while (*p == ' ' || *p == '\t') ++p;
+        if (*p == '\0') return false;
+
+        // Parse <menuId> and optional <scriptPath>
+        std::string menuId;
+        while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n')
+        {
+            menuId.push_back(*p++);
+        }
+        while (*p == ' ' || *p == '\t') ++p;
+        std::string scriptPath;
+        if (*p == '"')
+        {
+            ++p;
+            while (*p && *p != '"' && *p != '\r' && *p != '\n') scriptPath.push_back(*p++);
+        }
+        else
+        {
+            while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') scriptPath.push_back(*p++);
+        }
+        if (menuId.empty()) return false;
+
+        void* const* const managerSlot =
+            reinterpret_cast<void* const*>(GameModule::Resolve(GameAddress::kMenuManager));
+        if (!managerSlot || !*managerSlot) return false;
+        void* const manager = *managerSlot;
+
+        typedef void* (__fastcall* FindMenuRoutine)(void* mgr, void* unused, const char* id);
+        typedef void  (__fastcall* CloseAllRoutine)(void* mgr, void* unused);
+        typedef void  (__fastcall* SwitchToRoutine)(void* mgr, void* unused, const char* id, int flag);
+        typedef char  (__fastcall* LoadFromScriptRoutine)(void* mgr, void* unused, const char* id, const char* script);
+
+        const FindMenuRoutine findMenu =
+            reinterpret_cast<FindMenuRoutine>(GameModule::Resolve(GameAddress::kMenuFindByMenuId));
+        const CloseAllRoutine closeAll =
+            reinterpret_cast<CloseAllRoutine>(GameModule::Resolve(GameAddress::kMenuCloseAll));
+        const SwitchToRoutine switchTo =
+            reinterpret_cast<SwitchToRoutine>(GameModule::Resolve(GameAddress::kMenuSwitchTo));
+        const LoadFromScriptRoutine loadFromScript =
+            reinterpret_cast<LoadFromScriptRoutine>(GameModule::Resolve(GameAddress::kMenuLoadFromScript));
+
+        if (!findMenu || !closeAll || !switchTo) return false;
+
+        void* menu = findMenu(manager, nullptr, menuId.c_str());
+        if (!menu)
+        {
+            FORGE_LOG_WARN("m_show: menu '%s' not found", menuId.c_str());
+            return true;
+        }
+
+        closeAll(manager, nullptr);
+
+        if (!scriptPath.empty() && loadFromScript)
+        {
+            loadFromScript(manager, nullptr, menuId.c_str(), scriptPath.c_str());
+            menu = findMenu(manager, nullptr, menuId.c_str());
+            if (!menu) return true;
+        }
+
+        const char* const stableId =
+            reinterpret_cast<const char*>(static_cast<uint8_t*>(menu) + GameAddress::kMenuIdOffset);
+        switchTo(manager, nullptr, stableId, 0);
+        return true;
+    }
+}
+
 void WasmForge_ExecConsole(const char* cmdLine)
 {
     if (!cmdLine || !*cmdLine) return;
+    if (TryHandleMenuShowCommand(cmdLine)) return;
+
     static ModContext s_sysMod;
     if (s_sysMod.magic != kModContextMagic)
     {

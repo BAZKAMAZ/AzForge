@@ -20,6 +20,211 @@
 
   function getLS() { return win.AzLevelScript; }
   function getRC() { return win.AzRoomCore; }
+  function getFC() { return win.AzFontCodec; }
+
+  /* ---------- Authentic In-Game $note_res & Bitmap Font Loader ---------- */
+  function ensureNoteRes(ed) {
+    if (ed._noteResLoaded) return ed._noteRes;
+    ed._noteResLoaded = true;
+    var LS = getLS();
+    var res = {
+      fontId: "default",
+      fontPath: "scripts/multy_e.txt",
+      fontScale: [0.8, 0.8],
+      fontColor: [1, 1, 1, 1],
+      lineStep: 25,
+      texRect: "textures/ui/note_rect.tga",
+      rectColor: [0, 0, 0, 0.5],
+      texArrow: "textures/ui/note_arrow.tga",
+      arrowSize: [64, 64],
+      font: null
+    };
+    if (ed.storage && LS) {
+      var cfgTxt = ed.storage.readText("scripts/menu_cfg.txt");
+      if (cfgTxt) {
+        var root = LS.parse(cfgTxt);
+        var nr = root.find("note_res");
+        if (nr) {
+          var fid = nr.str("font_id");
+          if (fid) res.fontId = fid;
+          nr.nums("font_scale", res.fontScale, 2);
+          nr.nums("font_color", res.fontColor, 4);
+          res.lineStep = nr.num("line_step", 25);
+          var tr = nr.str("tex_rect");
+          if (tr) res.texRect = tr;
+          nr.nums("rect_color", res.rectColor, 4);
+          var ta = nr.str("tex_arrow");
+          if (ta) res.texArrow = ta;
+          nr.nums("arrow_size", res.arrowSize, 2);
+        }
+        // Resolve font_id -> script path from menu_cfg.txt ($font_list / $font blocks)
+        var resolveFontIn = function (parent) {
+          if (!parent || !parent.children) return "";
+          for (var i = 0; i < parent.children.length; i++) {
+            var ch = parent.children[i];
+            if (!ch.isBlock()) continue;
+            if (ch.key === "font" || ch.key === "sprite_font") {
+              var id = ch.str("id") || ch.str("name");
+              var file = ch.str("fontfile") || ch.str("file") || ch.str("script") || ch.str("font");
+              if (id === res.fontId && file) return file;
+            }
+            var sub = resolveFontIn(ch);
+            if (sub) return sub;
+          }
+          return "";
+        };
+        var fp = resolveFontIn(root);
+        if (fp) res.fontPath = fp;
+      }
+      var FC = getFC();
+      if (FC && typeof FC.parseFontScript === "function") {
+        var fTxt = ed.storage.readText(res.fontPath);
+        if (!fTxt && res.fontPath !== "scripts/multy_e.txt") {
+          fTxt = ed.storage.readText("scripts/multy_e.txt");
+        }
+        if (fTxt) {
+          try { res.font = FC.parseFontScript(fTxt); } catch (_) { res.font = null; }
+        }
+      }
+    }
+    ed._noteRes = res;
+    return res;
+  }
+
+  function drawBitmapLine(ctx, font, renderer, line, centerX, centerY, scaleX, scaleY, color, alpha) {
+    var FC = getFC();
+    if (!font || !FC || typeof FC.layoutText !== "function" || !renderer || !renderer.getTextureCanvas) return false;
+    var lay = FC.layoutText(font, line, {
+      scaleX: scaleX,
+      scaleY: scaleY,
+      align: "left",
+      charset: "cp1251",
+      parseDollarSpacers: true
+    });
+    if (!lay || !lay.glyphs || !lay.glyphs.length) return true;
+    var anyReady = false;
+    var pages = [];
+    for (var ti = 0; ti < font.textures.length; ti++) {
+      var pc = renderer.getTextureCanvas(font.textures[ti].path);
+      pages.push(pc);
+      if (pc) anyReady = true;
+    }
+    if (!anyReady) return false;
+
+    var cxOff = (isFinite(lay.minX) && isFinite(lay.maxX))
+      ? (lay.minX + lay.maxX) * 0.5
+      : ((lay.advanceWidth || 0) * 0.5);
+    var cyOff = (isFinite(lay.minY) && isFinite(lay.maxY))
+      ? (lay.minY + lay.maxY) * 0.5
+      : 0;
+    var ox = centerX - cxOff;
+    var oy = centerY - cyOff;
+    ctx.save();
+    ctx.globalAlpha *= alpha;
+    for (var i = 0; i < lay.glyphs.length; i++) {
+      var gl = lay.glyphs[i];
+      if (gl.isSpacer || gl.isSpace || gl.isMissing || gl.isPlaceholder) continue;
+      var page = pages[gl.texId] || pages[0];
+      if (!page) continue;
+      var sx = Math.max(0, gl.coord.x);
+      var sy = Math.max(0, gl.coord.y);
+      var ex = Math.min(page.width, gl.coord.x + gl.size.w);
+      var ey = Math.min(page.height, gl.coord.y + gl.size.h);
+      var sw = ex - sx;
+      var sh = ey - sy;
+      if (sw <= 0.05 || sh <= 0.05) continue;
+      var dw = gl.right - gl.left;
+      var dh = gl.bottom - gl.top;
+      if (dw <= 0.05 || dh <= 0.05) continue;
+      var rx0 = (sx - gl.coord.x) / gl.size.w;
+      var ry0 = (sy - gl.coord.y) / gl.size.h;
+      ctx.drawImage(
+        page,
+        sx, sy, sw, sh,
+        ox + gl.left + dw * rx0,
+        oy + gl.top + dh * ry0,
+        dw * (sw / gl.size.w),
+        dh * (sh / gl.size.h)
+      );
+    }
+    ctx.restore();
+    return true;
+  }
+
+  function noteHandlePoints(bx, by, bw, bh) {
+    var mx = bx + bw * 0.5, my = by + bh * 0.5;
+    return [
+      { dir: "nw", x: bx,      y: by,      cursor: "nwse-resize" },
+      { dir: "n",  x: mx,      y: by,      cursor: "ns-resize" },
+      { dir: "ne", x: bx + bw, y: by,      cursor: "nesw-resize" },
+      { dir: "e",  x: bx + bw, y: my,      cursor: "ew-resize" },
+      { dir: "se", x: bx + bw, y: by + bh, cursor: "nwse-resize" },
+      { dir: "s",  x: mx,      y: by + bh, cursor: "ns-resize" },
+      { dir: "sw", x: bx,      y: by + bh, cursor: "nesw-resize" },
+      { dir: "w",  x: bx,      y: my,      cursor: "ew-resize" }
+    ];
+  }
+
+  function hitTestDirectorNote(ed, mx, my) {
+    var boxes = ed && ed.dir && ed.dir.noteBoxes;
+    if (!boxes || !boxes.length) return null;
+    // 1. Check handles of currently selected note first
+    for (var si = 0; si < boxes.length; si++) {
+      var sb = boxes[si];
+      if (sb.idx !== ed.dir.noteIdx) continue;
+      if (sb.hasArrow) {
+        if (Math.hypot(mx - sb.p0x, my - sb.p0y) <= 9) {
+          return { idx: sb.idx, mode: "arrow_ptr", cursor: "move", box: sb };
+        }
+        if (Math.hypot(mx - sb.p1x, my - sb.p1y) <= 9) {
+          return { idx: sb.idx, mode: "arrow_end", cursor: "move", box: sb };
+        }
+      }
+      var hs = sb.handles;
+      for (var hi = 0; hi < hs.length; hi++) {
+        if (Math.abs(mx - hs[hi].x) <= 6.5 && Math.abs(my - hs[hi].y) <= 6.5) {
+          return { idx: sb.idx, mode: hs[hi].dir, cursor: hs[hi].cursor, box: sb };
+        }
+      }
+      if (mx >= sb.bx && mx <= sb.bx + sb.bw && my >= sb.by && my <= sb.by + sb.bh) {
+        return { idx: sb.idx, mode: "move", cursor: "move", box: sb };
+      }
+    }
+    // 2. Check all visible notes top-down
+    for (var i = boxes.length - 1; i >= 0; i--) {
+      var b = boxes[i];
+      if (mx >= b.bx && mx <= b.bx + b.bw && my >= b.by && my <= b.by + b.bh) {
+        return { idx: b.idx, mode: "move", cursor: "move", box: b };
+      }
+    }
+    return null;
+  }
+
+  function addNoteBlock(ed, timeDelay) {
+    var LS = getLS();
+    var T = ed.T;
+    var room = ed.room;
+    if (!room) return;
+    var e = ed.level ? ed.level.roomById(room.id) : null;
+    if (!room.ctrlDoc.loaded && e && e.activeItems) room.ctrlDoc.createEmpty(e.activeItems);
+    if (!room.ctrlDoc.loaded) {
+      ed.setStatus(T("У комнаты не задан файл $active_items", "Room has no $active_items file"), true);
+      return;
+    }
+    var td = Math.max(0, Math.round((timeDelay != null ? timeDelay : ed.dir.time) * 20) / 20);
+    room.ctrlDoc.appendBlock(null,
+      '$note\n{\n\t$text "Hint"\n\t$rect_hint 0 0 40 30\n\t$scr_pos 200 260\n\t$scr_size 240 48\n\t$time_delay ' +
+      LS.formatNum(td) + '\n\t$t_hint 4\n}\n'
+    );
+    room.undoOrder.push(room.ctrlDoc);
+    room.redoOrder.length = 0;
+    ed.reparseRoomDocs();
+    ed.dir.noteIdx = room.ctrls.length - 1;
+    ed.dir.keyIdx = -1;
+    ed.markDirty();
+    ed.renderPanels();
+    ed.scheduleRender();
+  }
 
   function firstLine(s) {
     var nl = s.indexOf("\n");
@@ -198,10 +403,19 @@
       }
     }
 
-    // 2. Game-exact 640x480 $note overlays
+    // 2. Game-exact 640x480 $note overlays (authentic $note_res visuals + interactive handles)
+    ed.dir.noteBoxes = [];
     if (!room.ctrlDoc || !room.ctrlDoc.root) return;
+    var nRes = ensureNoteRes(ed);
     var sx = w / SCREEN_W;
     var sy = h / SCREEN_H;
+    var uScale = Math.min(sx, sy);
+    var rectCanvas = nRes.texRect ? ed.renderer.getTextureCanvas(nRes.texRect) : null;
+    var arrowCanvas = nRes.texArrow ? ed.renderer.getTextureCanvas(nRes.texArrow) : null;
+    var rc = nRes.rectColor;
+    var fc = nRes.fontColor;
+    var live = ed.dir.noteLive;
+
     for (var ni = 0; ni < room.ctrls.length; ni++) {
       var c = room.ctrls[ni];
       if (c.kind !== "note") continue;
@@ -217,6 +431,13 @@
       note.nums("scr_size", sz, 2);
       var hasArrow = note.nums("arrow_ptr", arrow, 3);
       note.nums("arrow_end", arrowEnd, 2);
+
+      if (live && live.idx === ni) {
+        scr = live.scr.slice();
+        sz = live.sz.slice();
+        if (live.arrow) arrow = live.arrow.slice();
+        if (live.arrowEnd) arrowEnd = live.arrowEnd.slice();
+      }
 
       var ax = 0, ay = 0;
       if (hasArrow) {
@@ -240,47 +461,135 @@
       var by = (SCREEN_H - top) * sy;
       var bw = nw * sx;
       var bh = nh * sy;
-      var visA = isSel ? Math.max(alpha, 0.65) : alpha;
+      var visA = isSel ? Math.max(alpha, 0.85) : alpha;
 
-      if (hasArrow) {
-        var p0x = ax * sx;
-        var p0y = (SCREEN_H - ay) * sy;
-        var p1x = (ax + arrowEnd[0] * ease) * sx;
-        var p1y = (SCREEN_H - (ay + arrowEnd[1] * ease)) * sy;
-        ctx.strokeStyle = "rgba(242, 193, 78, " + visA.toFixed(3) + ")";
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(p1x, p1y);
-        ctx.lineTo(p0x, p0y);
-        ctx.stroke();
-        ctx.fillStyle = "rgba(242, 193, 78, " + visA.toFixed(3) + ")";
-        ctx.beginPath();
-        ctx.arc(p0x, p0y, 3.2, 0, Math.PI * 2);
-        ctx.fill();
+      // 1. Authentic game backdrop: $tex_rect if present, otherwise flat $rect_color (0,0,0,0.5)
+      if (rectCanvas) {
+        ctx.save();
+        ctx.globalAlpha = visA;
+        ctx.drawImage(rectCanvas, bx, by, bw, bh);
+        ctx.restore();
+      } else {
+        ctx.fillStyle = "rgba(" +
+          Math.round(rc[0] * 255) + "," +
+          Math.round(rc[1] * 255) + "," +
+          Math.round(rc[2] * 255) + "," +
+          (rc[3] * visA).toFixed(3) + ")";
+        ctx.fillRect(bx, by, bw, bh);
       }
 
-      ctx.fillStyle = "rgba(17, 18, 26, " + (visA * 0.85).toFixed(3) + ")";
-      ctx.strokeStyle = isSel ? "#4ade80" : ("rgba(242, 193, 78, " + visA.toFixed(3) + ")");
-      ctx.lineWidth = isSel ? 2 : 1.2;
-      ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(bx, by, bw, bh, 4);
-      else ctx.rect(bx, by, bw, bh);
-      ctx.fill();
-      ctx.stroke();
-
+      // 2. Authentic game bitmap font text ($font_id, $font_scale, $line_step) with uniform aspect
       var lines = LS.noteText(note).split("\n");
-      var fontSize = Math.max(10, Math.min(14, Math.round(12 * Math.min(sx, sy))));
-      ctx.font = "500 " + fontSize + "px 'Inter', sans-serif";
-      ctx.fillStyle = "rgba(255, 244, 201, " + visA.toFixed(3) + ")";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      var lh = fontSize + 3;
+      var lh = Math.max(10, nRes.lineStep * uScale * ease);
       var startY = by + bh * 0.5 - ((lines.length - 1) * lh) * 0.5;
-      for (var li = 0; li < lines.length; li++) {
-        ctx.fillText(lines[li], bx + bw * 0.5, startY + li * lh);
+      var fontScaleX = nRes.fontScale[0] * uScale * ease;
+      var fontScaleY = nRes.fontScale[1] * uScale * ease;
+      var drewBitmap = false;
+      if (nRes.font) {
+        drewBitmap = true;
+        for (var bi = 0; bi < lines.length; bi++) {
+          if (!drawBitmapLine(ctx, nRes.font, ed.renderer, lines[bi], bx + bw * 0.5, startY + bi * lh, fontScaleX, fontScaleY, fc, visA)) {
+            drewBitmap = false;
+            break;
+          }
+        }
       }
-      ctx.textAlign = "start";
-      ctx.textBaseline = "alphabetic";
+      if (!drewBitmap) {
+        var fontSize = Math.max(10, Math.min(20, Math.round(15 * uScale * ease)));
+        ctx.font = "600 " + fontSize + "px 'Inter', sans-serif";
+        ctx.fillStyle = "rgba(" +
+          Math.round(fc[0] * 255) + "," +
+          Math.round(fc[1] * 255) + "," +
+          Math.round(fc[2] * 255) + "," +
+          (fc[3] * visA).toFixed(3) + ")";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        for (var li = 0; li < lines.length; li++) {
+          ctx.fillText(lines[li], bx + bw * 0.5, startY + li * lh);
+        }
+        ctx.textAlign = "start";
+        ctx.textBaseline = "alphabetic";
+      }
+
+      // 3. Authentic game arrow (sub_004791C0): fixed arrow_size centered at midpoint (p1 -> p0)
+      var p0x = 0, p0y = 0, p1x = 0, p1y = 0;
+      if (hasArrow) {
+        p0x = ax * sx;
+        p0y = (SCREEN_H - ay) * sy;
+        p1x = (ax + arrowEnd[0] * ease) * sx;
+        p1y = (SCREEN_H - (ay + arrowEnd[1] * ease)) * sy;
+        var adx = p0x - p1x, ady = p0y - p1y;
+        var alen = Math.hypot(adx, ady);
+        var ang = Math.atan2(ady, adx);
+        var midX = (p0x + p1x) * 0.5;
+        var midY = (p0y + p1y) * 0.5;
+        var aw = Math.max(12, nRes.arrowSize[0] * uScale * ease);
+        var ah = Math.max(12, nRes.arrowSize[1] * uScale * ease);
+        if (arrowCanvas && alen > 2) {
+          ctx.save();
+          ctx.globalAlpha = visA;
+          ctx.translate(midX, midY);
+          ctx.rotate(ang);
+          ctx.drawImage(arrowCanvas, -aw * 0.5, -ah * 0.5, aw, ah);
+          ctx.restore();
+        } else if (alen > 2) {
+          var headL = Math.min(18 * uScale, aw * 0.45);
+          var headW = headL * 0.55;
+          ctx.save();
+          ctx.globalAlpha = visA;
+          ctx.strokeStyle = "#ffffff";
+          ctx.fillStyle = "#ffffff";
+          ctx.lineWidth = Math.max(2, 3 * uScale);
+          ctx.beginPath();
+          ctx.moveTo(p1x, p1y);
+          ctx.lineTo(p0x - Math.cos(ang) * headL * 0.7, p0y - Math.sin(ang) * headL * 0.7);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(p0x, p0y);
+          ctx.lineTo(p0x - Math.cos(ang) * headL - Math.sin(ang) * headW, p0y - Math.sin(ang) * headL + Math.cos(ang) * headW);
+          ctx.lineTo(p0x - Math.cos(ang) * headL + Math.sin(ang) * headW, p0y - Math.sin(ang) * headL - Math.cos(ang) * headW);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+
+      var handles = noteHandlePoints(bx, by, bw, bh);
+      ed.dir.noteBoxes.push({
+        idx: ni,
+        bx: bx, by: by, bw: bw, bh: bh,
+        ax: ax, ay: ay, sx: sx, sy: sy, ease: ease,
+        scr: scr, sz: sz, hasArrow: hasArrow, arrow: arrow, arrowEnd: arrowEnd,
+        p0x: p0x, p0y: p0y, p1x: p1x, p1y: p1y,
+        handles: handles
+      });
+
+      // Selection outline & 8 resize handles (only when selected in Director)
+      if (isSel) {
+        ctx.save();
+        ctx.strokeStyle = "#4ade80";
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 3]);
+        ctx.strokeRect(bx, by, bw, bh);
+        ctx.setLineDash([]);
+        for (var hi = 0; hi < handles.length; hi++) {
+          var hp = handles[hi];
+          ctx.fillStyle = "#ffffff";
+          ctx.strokeStyle = "#16a34a";
+          ctx.lineWidth = 1.5;
+          ctx.fillRect(hp.x - 3.5, hp.y - 3.5, 7, 7);
+          ctx.strokeRect(hp.x - 3.5, hp.y - 3.5, 7, 7);
+        }
+        if (hasArrow) {
+          ctx.fillStyle = "#4ade80";
+          ctx.strokeStyle = "#0e1017";
+          ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.arc(p0x, p0y, 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = "#b394ff";
+          ctx.beginPath(); ctx.arc(p1x, p1y, 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        }
+        ctx.restore();
+      }
     }
   }
 
@@ -405,23 +714,7 @@
 
     var bAddNote = container.querySelector("#azleDirAddNote");
     if (bAddNote) {
-      bAddNote.onclick = function () {
-        var e = ed.level ? ed.level.roomById(room.id) : null;
-        if (!room.ctrlDoc.loaded && e && e.activeItems) room.ctrlDoc.createEmpty(e.activeItems);
-        if (!room.ctrlDoc.loaded) {
-          ed.setStatus(T("У комнаты не задан файл $active_items", "Room has no $active_items file"), true);
-          return;
-        }
-        room.ctrlDoc.appendBlock(null, '$note\n{\n\t$text "Hint"\n\t$rect_hint 0 0 40 30\n\t$scr_pos 200 260\n\t$scr_size 240 40\n\t$time_delay 0.5\n}\n');
-        room.undoOrder.push(room.ctrlDoc);
-        room.redoOrder.length = 0;
-        ed.reparseRoomDocs();
-        ed.dir.noteIdx = room.ctrls.length - 1;
-        ed.dir.keyIdx = -1;
-        ed.markDirty();
-        ed.renderPanels();
-        ed.scheduleRender();
-      };
+      bAddNote.onclick = function () { addNoteBlock(ed, 0.5); };
     }
 
     var bCreateDemo = container.querySelector("#azleDirCreateDemo");
@@ -846,28 +1139,61 @@
     ctx.lineTo(labelW - 0.5, h);
     ctx.stroke();
 
-    var bar = function (rIdx, t0, t1, fill, text) {
+    var bars = [];
+    var bar = function (rIdx, t0, t1, fill, text, metaObj) {
       var a = Math.max(0, t0);
       var b = Math.min(dur, t1);
-      if (b <= a) return;
-      var x0 = X(a), x1 = X(b), y0 = rowY(rIdx) + 1;
+      if (b <= a) return null;
+      var x0 = X(a), x1 = X(b), y0 = rowY(rIdx) + 1, bh = rowH - 2;
+      var bw = Math.max(4, x1 - x0);
       ctx.fillStyle = fill;
       ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(x0, y0, Math.max(2, x1 - x0), rowH - 2, 3);
-      else ctx.rect(x0, y0, Math.max(2, x1 - x0), rowH - 2);
+      if (ctx.roundRect) ctx.roundRect(x0, y0, bw, bh, 3);
+      else ctx.rect(x0, y0, bw, bh);
       ctx.fill();
-      if (text && (x1 - x0) > 26) {
+      if (metaObj && metaObj.selected) {
+        ctx.strokeStyle = "#86efac";
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      }
+      if (text && bw > 18) {
         ctx.save();
         ctx.beginPath();
-        ctx.rect(x0, y0, x1 - x0, rowH - 2);
+        ctx.rect(x0 + 2, y0, bw - 4, bh);
         ctx.clip();
-        ctx.fillStyle = "rgba(240,240,250,0.92)";
+        ctx.fillStyle = "rgba(244,244,255,0.95)";
         ctx.font = "500 10px 'Inter', sans-serif";
-        ctx.fillText(text, x0 + 4, y0 + 12);
+        ctx.fillText(text, x0 + 5, y0 + 11.5);
+        ctx.restore();
+      }
+      var rec = { rIdx: rIdx, x0: x0, x1: x0 + bw, y0: y0, y1: y0 + bh, t0: t0, t1: t1, meta: metaObj || null };
+      if (metaObj) bars.push(rec);
+      return rec;
+    };
+
+    var drawHandleDots = function (rec, activeHandle) {
+      if (!rec) return;
+      var cy = (rec.y0 + rec.y1) * 0.5;
+      var pts = [
+        { k: "left", x: rec.x0 },
+        { k: "right", x: rec.x1 }
+      ];
+      for (var i = 0; i < pts.length; i++) {
+        var hot = activeHandle === pts[i].k;
+        ctx.save();
+        ctx.fillStyle = hot ? "#4ade80" : "#ffffff";
+        ctx.strokeStyle = "#0e1017";
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(pts[i].x, cy, hot ? 5.2 : 4.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
         ctx.restore();
       }
     };
 
+    var tlLive = ed.dir.tlLive;
+    var showDots = !!(ed.dir.ctrlHeld || (ed.dir.tlDrag && ed.dir.tlDrag.kind !== "scrub"));
     var step = 0.05;
     for (var ri = 0; ri < rows.length; ri++) {
       var rw = rows[ri];
@@ -887,15 +1213,33 @@
       if (rw.kind === "note") {
         var iv = LS.noteInterval(rw.node);
         var selN = ed.dir.noteIdx === rw.index;
-        runStart = -1;
-        var lim = Math.min(iv.to, dur);
-        for (t = iv.from; t <= lim + step; t += step) {
-          var ok = t <= iv.to && LS.noteConditionsOk(room, rw.node, t, ed.dir.tagTaken);
-          if (ok && runStart < 0) runStart = t;
-          if ((!ok || t + step > lim + step) && runStart >= 0) {
-            bar(ri, runStart, t, selN ? "#4aa06e" : "#6e5c28", null);
-            runStart = -1;
+        var nFrom = iv.from;
+        var nTo = iv.to > dur * 2 ? dur : iv.to;
+        if (tlLive && tlLive.kind === "note" && tlLive.index === rw.index) {
+          nFrom = tlLive.from;
+          nTo = tlLive.to;
+        }
+        var nBarRec = null;
+        if (tlLive && tlLive.kind === "note" && tlLive.index === rw.index) {
+          nBarRec = bar(ri, nFrom, Math.max(nFrom + 0.1, nTo), "#3a8f63", rw.label, { kind: "note", index: rw.index, node: rw.node, selected: true, unlimited: false });
+        } else {
+          runStart = -1;
+          var lim = Math.min(nTo, dur);
+          for (t = nFrom; t <= lim + step; t += step) {
+            var ok = t <= nTo && LS.noteConditionsOk(room, rw.node, t, ed.dir.tagTaken);
+            if (ok && runStart < 0) runStart = t;
+            if ((!ok || t + step > lim + step) && runStart >= 0) {
+              var bRec = bar(ri, runStart, t, selN ? "#3a8f63" : "#4b5563", rw.label, { kind: "note", index: rw.index, node: rw.node, selected: selN, unlimited: iv.to > 1e6 });
+              if (!nBarRec && bRec) nBarRec = bRec;
+              runStart = -1;
+            }
           }
+          if (!nBarRec && selN) {
+            nBarRec = bar(ri, nFrom, Math.max(nFrom + 0.25, Math.min(dur, nTo)), "rgba(58,143,99,0.55)", rw.label, { kind: "note", index: rw.index, node: rw.node, selected: true, unlimited: iv.to > 1e6 });
+          }
+        }
+        if (selN && showDots && nBarRec) {
+          drawHandleDots(nBarRec, ed.dir.tlHoverHandle);
         }
       } else if (rw.kind === "ctrl") {
         runStart = -1;
@@ -909,17 +1253,30 @@
           if (on && runStart < 0) runStart = t;
           if (!on && runStart >= 0) {
             bar(ri, runStart, t, rw.ctrl.kind === "lift" ? "#5d7fa8" : "#4f6ebe",
-              rw.ctrl.kind === "lift" ? T("движение", "moving") : T("вкл", "on"));
+              rw.ctrl.kind === "lift" ? T("движение", "moving") : T("вкл", "on"), null);
             runStart = -1;
           }
         }
       } else if (rw.kind === "demo") {
         var keys = rw.view ? room.demo.view : room.demo.cam;
+        var curT = 0;
+        var selBarRec = null;
         for (var ki = 0; ki < keys.length; ki++) {
           var k = keys[ki];
+          var kDur = k.time;
+          if (tlLive && tlLive.kind === "demo" && tlLive.view === rw.view && tlLive.times) {
+            kDur = tlLive.times[ki];
+          }
+          var kStart = curT;
+          curT += Math.max(0.01, kDur);
           var selK = ed.dir.keyIdx === ki && ed.dir.keyView === rw.view;
-          var col = selK ? "#4aa06e" : (rw.view ? "#965f2d" : (ki % 2 ? "#584296" : "#6e52b9"));
-          bar(ri, k.start, k.start + k.time, col, String(ki + 1));
+          var col = selK ? "#3a8f63" : (rw.view ? "#965f2d" : (ki % 2 ? "#584296" : "#6e52b9"));
+          var kLbl = (rw.view ? "V" : "C") + String(ki + 1) + " · " + LS.formatNum(Math.round(kDur * 100) / 100) + "s";
+          var kRec = bar(ri, kStart, kStart + kDur, col, kLbl, { kind: "demo", view: rw.view, keyIdx: ki, selected: selK });
+          if (selK) selBarRec = kRec;
+        }
+        if (selBarRec && showDots) {
+          drawHandleDots(selBarRec, ed.dir.tlHoverHandle);
         }
       }
     }
@@ -933,11 +1290,43 @@
     ctx.lineTo(px, h);
     ctx.stroke();
 
-    ed.dir.tlMeta = { labelW: labelW, rowH: rowH, rowGap: rowGap, rulerH: rulerH, pps: pps, dur: dur, rows: rows };
+    ed.dir.tlMeta = { labelW: labelW, rowH: rowH, rowGap: rowGap, rulerH: rulerH, pps: pps, dur: dur, rows: rows, bars: bars };
   }
 
-  function bindTimelineCanvas(canvas, ed) {
-    var scrubbing = false;
+  function bindTimelineCanvas(canvas, menuEl, ed) {
+    var LS = getLS();
+    var T = ed.T;
+    var esc = ed.esc;
+
+    function hideMenu() {
+      if (menuEl) menuEl.classList.add("hidden");
+    }
+
+    function hitTimeline(mx, my) {
+      var meta = ed.dir.tlMeta;
+      if (!meta) return null;
+      var bars = meta.bars || [];
+      // First test selected bar handles if Ctrl held
+      for (var i = 0; i < bars.length; i++) {
+        var b = bars[i];
+        if (!b.meta || !b.meta.selected) continue;
+        if (my >= b.y0 - 4 && my <= b.y1 + 4) {
+          var dl = Math.abs(mx - b.x0);
+          var dr = Math.abs(mx - b.x1);
+          if (dl <= 8 && dl <= dr) return { bar: b, handle: "left" };
+          if (dr <= 8) return { bar: b, handle: "right" };
+          if (mx >= b.x0 && mx <= b.x1) return { bar: b, handle: "move" };
+        }
+      }
+      for (var j = 0; j < bars.length; j++) {
+        var bj = bars[j];
+        if (my >= bj.y0 - 1 && my <= bj.y1 + 1 && mx >= bj.x0 - 2 && mx <= bj.x1 + 2) {
+          return { bar: bj, handle: "body" };
+        }
+      }
+      return null;
+    }
+
     function scrubTo(clientX) {
       var meta = ed.dir.tlMeta;
       if (!meta) return;
@@ -948,7 +1337,106 @@
       ed.scheduleRender();
     }
 
+    function ensureDemoReady() {
+      var room = ed.room;
+      if (!room) return false;
+      if (room.demo && room.demo.loaded) return true;
+      var entry = ed.level ? ed.level.roomById(room.id) : null;
+      if (!entry || !entry.demo) {
+        ed.setStatus(T("У комнаты не указан файл $demo", "Room has no $demo file"), true);
+        return false;
+      }
+      room.demoDoc.createEmpty(entry.demo);
+      room.demoDoc.setText("$break_time 0.1\n\n$camera_start\n{\n\t$pos 0 0 2.8\n\t$view 0 0 0\n}\n", false);
+      ed.reparseRoomDocs();
+      return !!(room.demo && room.demo.loaded);
+    }
+
+    canvas.addEventListener("contextmenu", function (ev) {
+      ev.preventDefault();
+      if (!menuEl || !ed.room) return;
+      var meta = ed.dir.tlMeta;
+      if (!meta) return;
+      var r = canvas.getBoundingClientRect();
+      var mx = ev.clientX - r.left;
+      var my = ev.clientY - r.top;
+      var tClick = Math.max(0, Math.min(meta.dur, (mx - meta.labelW) / meta.pps));
+      var hit = hitTimeline(mx, my);
+      if (hit && hit.bar && hit.bar.meta) {
+        var hm = hit.bar.meta;
+        if (hm.kind === "note") { ed.dir.noteIdx = hm.index; ed.dir.keyIdx = -1; }
+        else if (hm.kind === "demo") { ed.dir.keyIdx = hm.keyIdx; ed.dir.keyView = hm.view; ed.dir.noteIdx = -1; }
+        ed.renderPanels();
+        ed.scheduleRender();
+      }
+
+      var hasSelKey = ed.dir.keyIdx >= 0 && ed.room.demo && ed.room.demo.loaded;
+      var hasSelNote = ed.dir.noteIdx >= 0 && ed.room.ctrls[ed.dir.noteIdx] && ed.room.ctrls[ed.dir.noteIdx].kind === "note";
+      var itemsHtml =
+        '<div class="azle-ctx-title">' + esc(T("Таймлайн · ", "Timeline · ") + tClick.toFixed(2) + "s") + "</div>" +
+        '<button type="button" class="azle-ctx-item" data-tlact="cam">+ ' + esc(T("Ключ камеры ($cam_cmd)", "Camera Key ($cam_cmd)")) + "</button>" +
+        '<button type="button" class="azle-ctx-item" data-tlact="view">+ ' + esc(T("Ключ взгляда ($view_cmd)", "View Key ($view_cmd)")) + "</button>" +
+        '<button type="button" class="azle-ctx-item" data-tlact="note">+ ' + esc(T("Заметка ($note)", "Note ($note)")) + "</button>";
+      if (hasSelKey || hasSelNote) {
+        itemsHtml += '<button type="button" class="azle-ctx-item is-danger" data-tlact="del">' + esc(
+          hasSelNote ? T("Удалить заметку", "Delete selected note") : T("Удалить ключ", "Delete selected key")
+        ) + "</button>";
+      }
+      menuEl.innerHTML = itemsHtml;
+      var wrapRect = menuEl.parentElement ? menuEl.parentElement.getBoundingClientRect() : r;
+      var px = Math.min(Math.max(4, ev.clientX - wrapRect.left), Math.max(4, wrapRect.width - 210));
+      var py = Math.min(Math.max(4, ev.clientY - wrapRect.top), Math.max(4, wrapRect.height - 140));
+      menuEl.style.left = px + "px";
+      menuEl.style.top = py + "px";
+      menuEl.classList.remove("hidden");
+
+      menuEl.querySelectorAll("[data-tlact]").forEach(function (btn) {
+        btn.onclick = function () {
+          var act = btn.getAttribute("data-tlact");
+          hideMenu();
+          if (act === "cam" || act === "view") {
+            if (!ensureDemoReady()) return;
+            var isView = act === "view";
+            var pos = (ed.room.demo && ed.room.demo.loaded)
+              ? LS.evalDemoChannel(ed.room.demo, isView, tClick)
+              : (isView ? [0, 0, 0] : [0, 0, 2.8]);
+            addDemoKey(ed, isView, pos);
+          } else if (act === "note") {
+            addNoteBlock(ed, tClick);
+          } else if (act === "del") {
+            if (hasSelNote) {
+              var nn = ed.room.ctrlDoc.root.children[ed.room.ctrls[ed.dir.noteIdx].node];
+              if (nn) {
+                ed.room.ctrlDoc.removeBlock(nn);
+                ed.room.undoOrder.push(ed.room.ctrlDoc);
+                ed.room.redoOrder.length = 0;
+                ed.dir.noteIdx = -1;
+                ed.reparseRoomDocs();
+                ed.markDirty();
+                ed.renderPanels();
+                ed.scheduleRender();
+              }
+            } else if (hasSelKey) {
+              var keys = ed.dir.keyView ? ed.room.demo.view : ed.room.demo.cam;
+              var curN = demoKeyNode(ed.room, keys[ed.dir.keyIdx]);
+              if (curN) {
+                ed.room.demoDoc.removeBlock(curN);
+                ed.room.undoOrder.push(ed.room.demoDoc);
+                ed.room.redoOrder.length = 0;
+                ed.dir.keyIdx = -1;
+                ed.reparseRoomDocs();
+                ed.markDirty();
+                ed.renderPanels();
+                ed.scheduleRender();
+              }
+            }
+          }
+        };
+      });
+    });
+
     canvas.addEventListener("pointerdown", function (ev) {
+      hideMenu();
       if (ev.button !== 0) return;
       var meta = ed.dir.tlMeta;
       if (!meta) return;
@@ -956,44 +1444,227 @@
       var mx = ev.clientX - r.left;
       var my = ev.clientY - r.top;
       var rowIdx = Math.floor((my - meta.rulerH) / (meta.rowH + meta.rowGap));
-      var rw = (rowIdx >= 0 && rowIdx < meta.rows.length) ? meta.rows[rowIdx] : null;
-      var consumed = false;
+      var rw = (my >= meta.rulerH && rowIdx >= 0 && rowIdx < meta.rows.length) ? meta.rows[rowIdx] : null;
+      var ctrl = !!(ev.ctrlKey || ev.metaKey);
+      ed.dir.ctrlHeld = ctrl;
 
-      if (rw && rw.kind === "note" && mx < meta.labelW) {
-        ed.dir.noteIdx = rw.index;
-        ed.dir.keyIdx = -1;
-        ed.renderPanels();
-        consumed = true;
-      } else if (rw && rw.kind === "demo" && mx >= meta.labelW) {
-        var tClick = (mx - meta.labelW) / meta.pps;
-        var keys = rw.view ? ed.room.demo.view : ed.room.demo.cam;
-        for (var i = 0; i < keys.length; i++) {
-          if (tClick >= keys[i].start && tClick < keys[i].start + keys[i].time) {
-            ed.dir.keyIdx = i;
-            ed.dir.keyView = rw.view;
-            ed.dir.noteIdx = -1;
-            ed.renderPanels();
-            break;
-          }
+      // Label column click: select note or clear selection
+      if (mx < meta.labelW) {
+        if (rw && rw.kind === "note") {
+          ed.dir.noteIdx = rw.index;
+          ed.dir.keyIdx = -1;
+        } else {
+          ed.dir.noteIdx = -1;
+          ed.dir.keyIdx = -1;
         }
+        ed.renderPanels();
+        ed.scheduleRender();
+        return;
       }
 
-      if (!consumed && mx >= meta.labelW) {
-        scrubbing = true;
+      var hit = hitTimeline(mx, my);
+      if (hit && hit.bar && hit.bar.meta) {
+        var hm = hit.bar.meta;
+        var wasSelected = !!hm.selected;
+        if (hm.kind === "note") {
+          ed.dir.noteIdx = hm.index;
+          ed.dir.keyIdx = -1;
+        } else if (hm.kind === "demo") {
+          ed.dir.keyIdx = hm.keyIdx;
+          ed.dir.keyView = hm.view;
+          ed.dir.noteIdx = -1;
+        }
+        if (ctrl) {
+          // Ctrl+LMB drag on selected bar: left/right edge or move body
+          var hMode = (hit.handle === "left" || hit.handle === "right") ? hit.handle : "move";
+          var t0Click = (mx - meta.labelW) / meta.pps;
+          if (hm.kind === "note") {
+            var nNode = hm.node;
+            var iv = LS.noteInterval(nNode);
+            var origFrom = iv.from;
+            var origTo = iv.to > meta.dur * 2 ? Math.min(meta.dur, origFrom + 4.0) : iv.to;
+            var usesHide = nNode.num("t_hint", 0) === 0 && nNode.num("t_hide", 0) !== 0;
+            ed.dir.tlDrag = {
+              kind: "note",
+              mode: hMode,
+              index: hm.index,
+              startT: t0Click,
+              origFrom: origFrom,
+              origTo: Math.max(origFrom + 0.1, origTo),
+              usesHide: usesHide
+            };
+            ed.dir.tlLive = { kind: "note", index: hm.index, from: origFrom, to: Math.max(origFrom + 0.1, origTo) };
+          } else if (hm.kind === "demo") {
+            var keys = hm.view ? ed.room.demo.view : ed.room.demo.cam;
+            var origTimes = keys.map(function (k) { return Math.max(0.05, k.time); });
+            ed.dir.tlDrag = {
+              kind: "demo",
+              mode: hMode,
+              view: hm.view,
+              keyIdx: hm.keyIdx,
+              startT: t0Click,
+              origTimes: origTimes
+            };
+            ed.dir.tlLive = { kind: "demo", view: hm.view, keyIdx: hm.keyIdx, times: origTimes.slice() };
+          }
+          try { canvas.setPointerCapture(ev.pointerId); } catch (_) {}
+          ed.renderPanels();
+          ed.scheduleRender();
+          return;
+        }
+        if (!wasSelected) {
+          // Clicking an unselected bar selects it and jumps to its start
+          ed.dir.time = Math.max(0, Math.min(meta.dur, hit.bar.t0));
+          ed.syncDirectorBar();
+          ed.renderPanels();
+          ed.scheduleRender();
+          return;
+        }
+        // Clicking an already-selected bar without Ctrl scrubs smoothly inside it
+        ed.dir.tlDrag = { kind: "scrub" };
         try { canvas.setPointerCapture(ev.pointerId); } catch (_) {}
         scrubTo(ev.clientX);
-      } else {
-        ed.scheduleRender();
+        return;
       }
+
+      // Clicked empty timeline area or ruler -> deselect current block + scrub playhead
+      if (ed.dir.keyIdx >= 0 || ed.dir.noteIdx >= 0) {
+        ed.dir.keyIdx = -1;
+        ed.dir.noteIdx = -1;
+        ed.renderPanels();
+      }
+      ed.dir.tlDrag = { kind: "scrub" };
+      try { canvas.setPointerCapture(ev.pointerId); } catch (_) {}
+      scrubTo(ev.clientX);
     });
 
     canvas.addEventListener("pointermove", function (ev) {
-      if (scrubbing) scrubTo(ev.clientX);
+      var meta = ed.dir.tlMeta;
+      if (!meta) return;
+      var r = canvas.getBoundingClientRect();
+      var mx = ev.clientX - r.left;
+      var my = ev.clientY - r.top;
+      var drag = ed.dir.tlDrag;
+
+      if (!drag) {
+        var nextCtrl = !!(ev.ctrlKey || ev.metaKey);
+        var hit = hitTimeline(mx, my);
+        var hh = (nextCtrl && hit && hit.bar && hit.bar.meta && hit.bar.meta.selected) ? hit.handle : "";
+        if (hh === "left" || hh === "right") canvas.style.cursor = "ew-resize";
+        else if (hh === "move") canvas.style.cursor = "grab";
+        else if (hit) canvas.style.cursor = "pointer";
+        else canvas.style.cursor = mx >= meta.labelW ? "ew-resize" : "default";
+        if (ed.dir.ctrlHeld !== nextCtrl || ed.dir.tlHoverHandle !== hh) {
+          ed.dir.ctrlHeld = nextCtrl;
+          ed.dir.tlHoverHandle = hh;
+          drawTimelineCanvas(canvas, ed);
+        }
+        return;
+      }
+
+      if (drag.kind === "scrub") {
+        scrubTo(ev.clientX);
+        return;
+      }
+
+      var curT = (mx - meta.labelW) / meta.pps;
+      var dt = Math.round((curT - drag.startT) * 20) / 20;
+
+      if (drag.kind === "note") {
+        var nf = drag.origFrom;
+        var nt = drag.origTo;
+        var span = Math.max(0.1, drag.origTo - drag.origFrom);
+        if (drag.mode === "move") {
+          nf = Math.max(0, Math.round((drag.origFrom + dt) * 20) / 20);
+          nt = nf + span;
+        } else if (drag.mode === "left") {
+          nf = Math.max(0, Math.min(drag.origTo - 0.1, Math.round((drag.origFrom + dt) * 20) / 20));
+        } else if (drag.mode === "right") {
+          nt = Math.max(drag.origFrom + 0.1, Math.round((drag.origTo + dt) * 20) / 20);
+        }
+        ed.dir.tlLive = { kind: "note", index: drag.index, from: nf, to: nt };
+        drawTimelineCanvas(canvas, ed);
+      } else if (drag.kind === "demo") {
+        var times = drag.origTimes.slice();
+        var ki = drag.keyIdx;
+        if (drag.mode === "right" || (ki === 0 && drag.mode !== "right")) {
+          times[ki] = Math.max(0.05, Math.round((drag.origTimes[ki] + dt) * 20) / 20);
+        } else if (drag.mode === "left" && ki > 0) {
+          var prevT = drag.origTimes[ki - 1];
+          var curKT = drag.origTimes[ki];
+          var clamped = Math.max(-prevT + 0.05, Math.min(curKT - 0.05, dt));
+          times[ki - 1] = Math.max(0.05, Math.round((prevT + clamped) * 20) / 20);
+          times[ki] = Math.max(0.05, Math.round((curKT - clamped) * 20) / 20);
+        } else if (drag.mode === "move" && ki > 0) {
+          times[ki - 1] = Math.max(0.05, Math.round((drag.origTimes[ki - 1] + dt) * 20) / 20);
+        }
+        ed.dir.tlLive = { kind: "demo", view: drag.view, keyIdx: ki, times: times };
+        drawTimelineCanvas(canvas, ed);
+      }
     });
+
     canvas.addEventListener("pointerup", function (ev) {
-      if (scrubbing) {
-        scrubbing = false;
-        try { canvas.releasePointerCapture(ev.pointerId); } catch (_) {}
+      var drag = ed.dir.tlDrag;
+      var live = ed.dir.tlLive;
+      ed.dir.tlDrag = null;
+      ed.dir.tlLive = null;
+      if (!drag) return;
+      try { canvas.releasePointerCapture(ev.pointerId); } catch (_) {}
+      if (drag.kind === "scrub" || !live || !ed.room) return;
+
+      if (drag.kind === "note") {
+        var c = ed.room.ctrls[drag.index];
+        var nNode = c && ed.room.ctrlDoc && ed.room.ctrlDoc.root ? ed.room.ctrlDoc.root.children[c.node] : null;
+        if (nNode) {
+          var durKey = drag.usesHide ? "t_hide" : "t_hint";
+          var newDur = Math.max(0.1, Math.round((live.to - live.from) * 20) / 20);
+          var newDelay = Math.max(0, Math.round(live.from * 20) / 20);
+          ed.commitDoc(ed.room.ctrlDoc, nNode, [
+            ["time_delay", LS.formatNum(newDelay)],
+            [durKey, LS.formatNum(newDur)]
+          ]);
+        }
+      } else if (drag.kind === "demo" && ed.room.demo && ed.room.demo.loaded) {
+        var keys = drag.view ? ed.room.demo.view : ed.room.demo.cam;
+        var changed = [];
+        for (var i = 0; i < keys.length && i < live.times.length; i++) {
+          if (Math.abs(live.times[i] - drag.origTimes[i]) > 1e-4) {
+            changed.push(i);
+          }
+        }
+        if (changed.length) {
+          var text = ed.room.demoDoc.text;
+          // Apply edits sequentially onto demoDoc as one undo snapshot
+          for (var ci = 0; ci < changed.length; ci++) {
+            var idx = changed[ci];
+            var curRoot = LS.parse(text);
+            var curDemo = LS.parseDemoInfo(curRoot);
+            var curKeys = drag.view ? curDemo.view : curDemo.cam;
+            var ck = curKeys[idx];
+            var cNode = (ck && curRoot.children[ck.cmdNode]) ? curRoot.children[ck.cmdNode].children[ck.keyNode] : null;
+            if (cNode) {
+              var next = LS.editBlockText(text, cNode, [["time", LS.formatNum(live.times[idx])]]);
+              if (next != null) text = next;
+            }
+          }
+          if (text !== ed.room.demoDoc.text) {
+            ed.room.demoDoc.setText(text, true);
+            ed.room.undoOrder.push(ed.room.demoDoc);
+            ed.room.redoOrder.length = 0;
+            ed.room.demoHash = "";
+            ed.reparseRoomDocs();
+            ed.markDirty();
+            ed.renderPanels();
+          }
+        }
+      }
+      ed.scheduleRender();
+    });
+
+    canvas.addEventListener("pointerleave", function () {
+      if (!ed.dir.tlDrag && ed.dir.tlHoverHandle) {
+        ed.dir.tlHoverHandle = "";
+        drawTimelineCanvas(canvas, ed);
       }
     });
   }
@@ -1002,7 +1673,9 @@
     demoKeyNode: demoKeyNode,
     mouseOnPlane: mouseOnPlane,
     addDemoKey: addDemoKey,
+    addNoteBlock: addNoteBlock,
     pickDirectorKey: pickDirectorKey,
+    hitTestDirectorNote: hitTestDirectorNote,
     drawDirectorOverlay: drawDirectorOverlay,
     renderDirectorLeft: renderDirectorLeft,
     renderDirectorInspector: renderDirectorInspector,

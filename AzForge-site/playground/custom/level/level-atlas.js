@@ -566,16 +566,35 @@
     var kRows = RC.RoomGrid.kRows;
     var mazeW = Math.max(1, ed.level ? ed.level.maze.width() : 1);
     var mazeH = Math.max(1, ed.level ? ed.level.maze.rows.length : 1);
+    var minC = mazeW, maxC = -1, minR = mazeH, maxR = -1;
+    if (ed.level && ed.level.maze && ed.level.maze.rows) {
+      var mRows = ed.level.maze.rows;
+      for (var ry = 0; ry < mRows.length; ry++) {
+        for (var rx = 0; rx < mRows[ry].length; rx++) {
+          if (mRows[ry][rx] >= 0) {
+            if (rx < minC) minC = rx;
+            if (rx > maxC) maxC = rx;
+            if (ry < minR) minR = ry;
+            if (ry > maxR) maxR = ry;
+          }
+        }
+      }
+    }
+    if (maxC < minC) { minC = 0; maxC = mazeW - 1; minR = 0; maxR = mazeH - 1; }
+    var spanW = Math.max(1, maxC - minC + 1);
+    var spanH = Math.max(1, maxR - minR + 1);
     var fitCell = Math.min(
-      (w - 40) / (mazeW * (kCols + TILE_GAP)),
-      (h - 40) / (mazeH * (kRows + TILE_GAP))
+      (w - 40) / (spanW * kCols + Math.max(0, spanW - 1) * TILE_GAP),
+      (h - 40) / (spanH * kRows + Math.max(0, spanH - 1) * TILE_GAP)
     );
     var cell = Math.max(0.5, fitCell * ed.atlas.zoom);
     var tileW = kCols * cell;
     var tileH = kRows * cell;
     var gap = TILE_GAP * cell;
-    var baseX = (w - mazeW * (tileW + gap)) * 0.5 + ed.atlas.panX;
-    var baseY = (h - mazeH * (tileH + gap)) * 0.5 + ed.atlas.panY;
+    var spanPxW = spanW * tileW + Math.max(0, spanW - 1) * gap;
+    var spanPxH = spanH * tileH + Math.max(0, spanH - 1) * gap;
+    var baseX = (w - spanPxW) * 0.5 - minC * (tileW + gap) + ed.atlas.panX;
+    var baseY = (h - spanPxH) * 0.5 - minR * (tileH + gap) + ed.atlas.panY;
     return {
       w: w, h: h, cell: cell, tileW: tileW, tileH: tileH, gap: gap,
       mazeW: mazeW, mazeH: mazeH, baseX: baseX, baseY: baseY,
@@ -861,8 +880,20 @@
 
     canvas.addEventListener("wheel", function (ev) {
       ev.preventDefault();
+      var oldZoom = ed.atlas.zoom || 1.0;
       var factor = ev.deltaY < 0 ? 1.15 : (1 / 1.15);
-      ed.atlas.zoom = Math.max(0.3, Math.min(10.0, ed.atlas.zoom * factor));
+      var newZoom = Math.max(0.3, Math.min(10.0, oldZoom * factor));
+      var ratio = newZoom / oldZoom;
+      ed.atlas.zoom = newZoom;
+      ed.atlas.panX *= ratio;
+      ed.atlas.panY *= ratio;
+      if (ev.deltaY > 0 && newZoom <= 1.0) {
+        ed.atlas.panX *= 0.72;
+        ed.atlas.panY *= 0.72;
+        if (Math.abs(ed.atlas.panX) < 0.75) ed.atlas.panX = 0;
+        if (Math.abs(ed.atlas.panY) < 0.75) ed.atlas.panY = 0;
+      }
+      if (ed.syncToolbarState) ed.syncToolbarState();
       drawAtlasCanvas(canvas, ed);
     }, { passive: false });
   }

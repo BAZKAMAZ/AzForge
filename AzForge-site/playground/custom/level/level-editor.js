@@ -219,12 +219,13 @@
     sun:    '<circle cx="8" cy="8" r="3"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"/>',
     cube:   '<path d="M8 2l5.2 3v6L8 14 2.8 11V5L8 2z"/><polyline points="2.8 5 8 8 13.2 5"/><line x1="8" y1="8" x2="8" y2="14"/>',
     fit:    '<path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/>',
+    cam2d:  '<rect x="2" y="3.5" width="12" height="9" rx="1.5"/><circle cx="8" cy="8" r="2"/><path d="M8 3.5V1.8M8 14.2v-1.7"/>',
     code:   '<polyline points="5.5 4.5 2 8 5.5 11.5"/><polyline points="10.5 4.5 14 8 10.5 11.5"/><line x1="9" y1="3" x2="7" y2="13"/>',
     railL:  '<rect x="2" y="2.5" width="12" height="11" rx="1.5"/><line x1="6" y1="2.5" x2="6" y2="13.5"/>',
     railR:  '<rect x="2" y="2.5" width="12" height="11" rx="1.5"/><line x1="10" y1="2.5" x2="10" y2="13.5"/>',
     brush:  '<path d="M11.5 2.5l2 2-6.5 6.5-2.5.5.5-2.5 6.5-6.5z"/>',
     rect:   '<rect x="3" y="3" width="10" height="10" rx="1" stroke-dasharray="2.5 1.5"/>',
-    pick:   '<path d="M10.5 2.5l3 3-1.5 1.5-3-3 1.5-1.5zM9 4l-5.5 5.5L3 13l3.5-.5L12 7"/>'
+    pick:   '<path d="M13.3 2.7a1.7 1.7 0 0 0-2.4 0L9.2 4.4l-.8-.8-.9.9.8.8-4.5 4.5-.8 3.2 3.2-.8 4.5-4.5.8.8.9-.9-.8-.8 1.7-1.7a1.7 1.7 0 0 0 0-2.4z"/><path d="M5.5 10.5l-1.8 1.8"/>'
   };
 
   function svgIc(name, sz) {
@@ -519,12 +520,13 @@
       allModels: [],
 
       mode: "room", // "room" | "atlas" | "director"
-      tool: "objects", // "objects" | "cells" | "decor"
+      tool: "objects", // "objects" | "cells" | "decor" | "lights"
       cellTool: "brush", // "brush" | "rect" | "pick"
       brush: "W",
       brushCtrl: "",
       painting: false,
       paintChar: " ",
+      paintTxDocs: null,
       rectCol: 0,
       rectRow: 0,
 
@@ -556,9 +558,16 @@
       paletteTab: "cells", // cells | objects | monsters | bonuses | decor | light
 
       camera: { view: "grid", zoom: 1.0, panX: 0, panY: 0, orbitYaw: 0, orbitPitch: 0 },
-      layers: { shell: true, lightmap: true, statics: true, grid: true, ctrls: true, monsters: true, bonuses: true, lights: false },
+      layers: { shell: true, lightmap: true, statics: true, grid: true, edges: true, ctrls: true, monsters: true, bonuses: true, lights: false, dimInactive: false },
       atlas: { zoom: 1.0, panX: 0, panY: 0, selId: -1, builtHash: "", cellsCache: Object.create(null), edges: [], issues: [], quest: [], hoverId: -1, hoverSlot: null, lastLayout: null },
-      dir: { time: 0, playing: false, speed: 1.0, duration: 15.0, demoCam: false, tagTaken: Object.create(null), noteIdx: -1, keyIdx: -1, keyView: false, dragKey: false, dragPlane: [0, 0, 0], dragNormal: [0, 0, -1], camEye: [0, 0, 3], camForward: [0, 0, -1], tlMeta: null },
+      dir: {
+        time: 0, playing: false, speed: 1.0, duration: 15.0, demoCam: false,
+        tagTaken: Object.create(null), noteIdx: -1, keyIdx: -1, keyView: false,
+        dragKey: false, dragPlane: [0, 0, 0], dragNormal: [0, 0, -1],
+        camEye: [0, 0, 3], camForward: [0, 0, -1], tlMeta: null,
+        ctrlHeld: false, tlHoverHandle: "", tlDrag: null, tlLive: null,
+        noteBoxes: [], noteDrag: null, noteLive: null
+      },
 
       standaloneMeta: { floorTex: "", wallTex: "", dark: false },
       bakeJob: null,
@@ -592,6 +601,19 @@
         lights: [],
         geometryChanged: false,
         shellEdit: null,
+        liveShell: null,
+        sourceGeomInitSig: "",
+        sourceUvInitSig: "",
+        lightsInitSig: "",
+        baseLights: null,
+        baseAmbient: null,
+        liveShellSig: "",
+        liveLmSig: "",
+        liveLmRgba: null,
+        liveBakeGen: 0,
+        edgeMeshSig: "",
+        edgeMeshFront: null,
+        edgeMeshSide: null,
         synthetic: false,
         baked: false,
         bakedSourceHash: "",
@@ -734,13 +756,211 @@
       return { floorTex: ed.standaloneMeta.floorTex, wallTex: ed.standaloneMeta.wallTex, dark: ed.standaloneMeta.dark, entry: null };
     }
 
+    function cloneLight(l) {
+      return {
+        pos: [l.pos[0], l.pos[1], l.pos[2]],
+        range: l.range,
+        color: [l.color[0], l.color[1], l.color[2], l.color[3] || 0]
+      };
+    }
+
+    function lightKeyOf(l) {
+      return l.pos[0].toFixed(3) + "," + l.pos[1].toFixed(3) + "," + l.pos[2].toFixed(3) + "," +
+        l.range.toFixed(3) + "," + l.color[0].toFixed(3) + "," + l.color[1].toFixed(3) + "," + l.color[2].toFixed(3);
+    }
+
+    function diffLights(baseList, curList) {
+      var counts = Object.create(null);
+      var removed = [], added = [];
+      var i, k;
+      for (i = 0; i < baseList.length; i++) {
+        k = lightKeyOf(baseList[i]);
+        if (!counts[k]) counts[k] = [];
+        counts[k].push(baseList[i]);
+      }
+      for (i = 0; i < curList.length; i++) {
+        k = lightKeyOf(curList[i]);
+        if (counts[k] && counts[k].length) counts[k].pop();
+        else added.push(curList[i]);
+      }
+      var keys = Object.keys(counts);
+      for (i = 0; i < keys.length; i++) {
+        var rem = counts[keys[i]];
+        for (var j = 0; j < rem.length; j++) removed.push(rem[j]);
+      }
+      return { removed: removed, added: added };
+    }
+
+    function sourceGeomSignature(src) {
+      if (!src) return "";
+      var def = src.deform ? src.deform.map(function (d) { return d[0] + ":" + d[1]; }).join(",") : "";
+      return [
+        src.backWall,
+        src.ladderCut, src.ladderCross, src.chainCut, src.chainCross,
+        src.deformX ? 1 : 0, def
+      ].join("|");
+    }
+
+    function sourceUvSignature(src) {
+      if (!src) return "";
+      return src.texWallScale + "|" + src.texFloorScale;
+    }
+
+    function lightsSignature(src, lights) {
+      var amb = (src && src.ambient) ? src.ambient.map(function (v) { return Number(v).toFixed(4); }).join(",") : "0,0,0";
+      var ls = (lights || []).map(lightKeyOf).join(";");
+      return amb + "|" + ls;
+    }
+
+    function resetLiveBaseline(r) {
+      if (!r) return;
+      r.sourceGeomInitSig = sourceGeomSignature(r.source);
+      r.sourceUvInitSig = sourceUvSignature(r.source);
+      r.lightsInitSig = lightsSignature(r.source, r.lights);
+      r.baseLights = (r.lights || []).map(cloneLight);
+      r.baseAmbient = r.source && r.source.ambient ? r.source.ambient.slice() : [0.3, 0.3, 0.3];
+      r.liveShell = null;
+      r.liveShellSig = "";
+      r.liveLmRgba = null;
+      r.liveLmSig = "";
+      r.liveBakeGen = (r.liveBakeGen || 0) + 1;
+    }
+
+    function scheduleShadowedLiveBake(r, quads, lights, ambient, cacheKey) {
+      var gen = ++r.liveBakeGen;
+      var lightsCopy = lights.map(cloneLight);
+      var ambCopy = ambient.slice();
+      RC.bakeLightmapAsync(
+        quads,
+        lightsCopy,
+        ambCopy,
+        null,
+        function () { return disposed || ed.room !== r || r.liveBakeGen !== gen; }
+      ).then(function (rgba) {
+        if (!rgba || disposed || ed.room !== r || r.liveBakeGen !== gen) return;
+        r.liveLmRgba = rgba;
+        r.liveLmSig = cacheKey;
+        if (ed.renderer) {
+          ed.renderer.setLiveLightmap(rgba);
+          scheduleRender();
+        }
+      });
+    }
+
+    function updateLiveRoomPreview(forceLight) {
+      var r = ed.room;
+      if (!r || !r.sourceDoc.loaded || !ed.renderer) return;
+      var geomSig = sourceGeomSignature(r.source);
+      var uvSig = sourceUvSignature(r.source);
+      var lmSig = lightsSignature(r.source, r.lights);
+      if (!r.sourceGeomInitSig) {
+        r.sourceGeomInitSig = geomSig;
+        r.sourceUvInitSig = uvSig;
+        r.lightsInitSig = lmSig;
+        r.baseLights = (r.lights || []).map(cloneLight);
+        r.baseAmbient = r.source.ambient.slice();
+      }
+
+      var geomDirty = (geomSig !== r.sourceGeomInitSig);
+      var uvDirty = (uvSig !== r.sourceUvInitSig);
+      var lightDirty = forceLight || (lmSig !== r.lightsInitSig);
+
+      if (geomDirty) {
+        var rowSig = r.cells ? r.cells.join("") : "";
+        var fullShSig = geomSig + "|" + uvSig + "#" + rowSig;
+        if (r.liveShellSig !== fullShSig || !r.liveShell) {
+          r.liveShell = RC.buildRoomShell(r.source, true);
+          r.liveShellSig = fullShSig;
+          r.liveLmSig = "";
+        }
+        r.geometryChanged = true;
+        ed.renderer.setLiveShell(r.liveShell);
+        ed.renderer.setShellEdit(null);
+        var needLmKey = fullShSig + "@" + lmSig;
+        if (r.liveLmSig !== needLmKey) {
+          r.liveLmSig = needLmKey;
+          scheduleShadowedLiveBake(r, r.liveShell.quads, r.lights, r.source.ambient, needLmKey);
+        } else if (r.liveLmRgba) {
+          ed.renderer.setLiveLightmap(r.liveLmRgba);
+        }
+        return;
+      }
+
+      if (uvDirty) {
+        var uvRowSig = "uv|" + uvSig + "#" + (r.cells ? r.cells.join("") : "");
+        if (r.liveShellSig !== uvRowSig || !r.liveShell) {
+          var uvShell = RC.buildRoomShell(r.source, false);
+          // Reuse existing packed lightmapMesh when wall cells haven't changed so original shadows stay intact
+          if (r.roomOk && r.room && !RC.isMeshEmpty(r.room.lightmapMesh)) {
+            uvShell.lightmapMesh = r.room.lightmapMesh;
+          }
+          r.liveShell = uvShell;
+          r.liveShellSig = uvRowSig;
+        }
+        r.geometryChanged = true;
+        ed.renderer.setLiveShell(r.liveShell);
+        ed.renderer.setShellEdit(null);
+      } else if (r.liveShell) {
+        r.liveShell = null;
+        r.liveShellSig = "";
+        ed.renderer.setLiveShell(null);
+      }
+
+      if (lightDirty) {
+        var lKey = "lm@" + lmSig;
+        if (r.liveLmSig === lKey && r.liveLmRgba) {
+          ed.renderer.setLiveLightmap(r.liveLmRgba);
+          return;
+        }
+        var hasBaseLm = !!(r.roomOk && r.room && r.room.lightmap && r.room.lightmap.length === RC.LIGHTMAP_SIZE * RC.LIGHTMAP_SIZE * 4 && !RC.isMeshEmpty(r.room.lightmapMesh));
+        if (hasBaseLm && r.baseLights && typeof RC.applyLightmapDelta === "function") {
+          var diff = diffLights(r.baseLights, r.lights);
+          if (diff.removed.length + diff.added.length <= 6) {
+            r.liveBakeGen++;
+            var nextRgba = RC.applyLightmapDelta(
+              r.room.lightmapMesh,
+              r.room.lightmap,
+              diff.removed,
+              diff.added,
+              r.baseAmbient || r.source.ambient,
+              r.source.ambient
+            );
+            if (nextRgba) {
+              r.liveLmRgba = nextRgba;
+              r.liveLmSig = lKey;
+              ed.renderer.setLiveLightmap(nextRgba);
+              return;
+            }
+          }
+          r.liveLmSig = lKey;
+          scheduleShadowedLiveBake(r, RC.quadsFromLightmapMesh(r.room.lightmapMesh), r.lights, r.source.ambient, lKey);
+        } else {
+          var synShell = RC.buildRoomShell(r.source, true);
+          if (r.synthetic) RC.shellToRoom(synShell, r.cells, r.room);
+          r.liveLmSig = lKey;
+          scheduleShadowedLiveBake(r, synShell.quads, r.lights, r.source.ambient, lKey);
+        }
+      } else if (r.liveLmRgba) {
+        r.liveBakeGen++;
+        r.liveLmRgba = null;
+        r.liveLmSig = "";
+        ed.renderer.setLiveLightmap(null);
+      }
+    }
+
     function refreshRendererRoom() {
       if (!ed.renderer || !ed.room) return;
       var meta = currentRoomMeta();
       ed.renderer.setRoom(ed.room.roomOk ? ed.room.room : null, meta.floorTex, meta.wallTex, meta.dark);
       ed.renderer.setDecor(ed.room.sourceDoc.loaded ? ed.room.statics : null, ed.room.sourceDoc.loaded ? ed.room.lights : null);
-      if (ed.room.sourceDoc.loaded) updateWallPreview();
-      else ed.renderer.setShellEdit(null);
+      if (ed.room.sourceDoc.loaded) {
+        updateWallPreview();
+        updateLiveRoomPreview(false);
+      } else {
+        ed.renderer.setShellEdit(null);
+        ed.renderer.setLiveShell(null);
+        ed.renderer.setLiveLightmap(null);
+      }
     }
     ed.refreshRendererRoom = refreshRendererRoom;
 
@@ -748,7 +968,7 @@
       var r = ed.room;
       if (!r || !r.sourceDoc.loaded) return;
       if (r.synthetic && !r.baked) {
-        var shell = RC.buildRoomShell(r.source, false);
+        var shell = RC.buildRoomShell(r.source, true);
         RC.shellToRoom(shell, r.cells, r.room);
         r.geometryChanged = false;
         r.shellEdit = null;
@@ -764,17 +984,24 @@
           }
         }
       }
-      r.shellEdit = r.geometryChanged ? RC.buildShellEdit(r.room, r.cells) : null;
+      if (r.sourceGeomInitSig &&
+          (sourceGeomSignature(r.source) !== r.sourceGeomInitSig || sourceUvSignature(r.source) !== r.sourceUvInitSig)) {
+        r.geometryChanged = true;
+      }
+      r.shellEdit = (r.geometryChanged && !r.liveShell) ? RC.buildShellEdit(r.room, r.cells) : null;
       if (ed.renderer) ed.renderer.setShellEdit(r.shellEdit);
     }
 
-    function rebuildDecor() {
+    function rebuildDecor(liveLight) {
       var r = ed.room;
       if (!r) return;
       var dec = RC.toRoomDecor(r.source);
       r.statics = dec.statics;
       r.lights = dec.lights;
-      if (ed.renderer && r.sourceDoc.loaded) ed.renderer.setDecor(r.statics, r.lights);
+      if (ed.renderer && r.sourceDoc.loaded) {
+        ed.renderer.setDecor(r.statics, r.lights);
+        if (liveLight) updateLiveRoomPreview(true);
+      }
     }
 
     function syncSource() {
@@ -787,8 +1014,9 @@
       if (src) {
         r.source = src;
         r.cells = RC.sourceCells(r.source);
+        rebuildDecor(false);
         updateWallPreview();
-        rebuildDecor();
+        updateLiveRoomPreview(false);
         if (ed.decorSel >= r.source.items.length) ed.decorSel = -1;
       }
     }
@@ -1097,7 +1325,13 @@
       var cStr = LS.formatNum(col), rStr = LS.formatNum(row);
       var block = "";
       if (ed.placeKind === "monster") {
-        block = "$monster\n{\n\t$name " + LS.quote(ed.placeName) + "\n\t$pos " + cStr + " " + rStr + "\n\t$dir -1\n\t$level 0\n}\n";
+        var monPos = cStr + " " + rStr;
+        if (ed.placeName === "bat") {
+          monPos = cStr + " " + rStr + " " + LS.formatNum(Math.min(RC.RoomGrid.kCols - 2, col + 4)) + " " + rStr;
+        } else if (ed.placeName === "skull" || ed.placeName === "j_skull") {
+          monPos = cStr + " " + rStr + " 3 3";
+        }
+        block = "$monster\n{\n\t$name " + LS.quote(ed.placeName) + "\n\t$pos " + monPos + "\n\t$dir -1\n\t$level 0\n}\n";
       } else if (ed.placeKind === "bonus") {
         block = "$bonus\n{\n\t$name " + LS.quote(ed.placeName) + "\n\t$pos " + cStr + " " + rStr + "\n}\n";
       } else {
@@ -1384,9 +1618,12 @@
         target.roomOk = true;
         target.baked = true;
         target.bakedSourceHash = job.sourceHash;
+        resetLiveBaseline(target);
         if (isBinaryRoom) ed.binaryDirty = true;
 
         if (ed.room === target) {
+          ed.renderer.setLiveShell(null);
+          ed.renderer.setLiveLightmap(null);
           refreshRendererRoom();
           ed.renderer.invalidateRoom();
           reparseRoomDocs();
@@ -1458,7 +1695,10 @@
           r.roomOk = true;
           r.synthetic = false;
           r.geometryChanged = false;
+          resetLiveBaseline(r);
           ed.binaryDirty = false;
+          ed.renderer.setLiveShell(null);
+          ed.renderer.setLiveLightmap(null);
           refreshRendererRoom();
           ed.renderer.invalidateRoom();
           markDirty();
@@ -1527,16 +1767,23 @@
     }
     ed.getFreeCameraEyeLook = getFreeCameraEyeLook;
 
+    var GRID_Z = RC.FRONT_Z * 0.5;
+    var GL_QUAD_INDICES = new Uint16Array([0, 1, 2, 0, 2, 3]);
+
     function cellToScreen(col, row) {
       if (!ed.renderer) return null;
-      return ed.renderer.project([RC.RoomGrid.colToX(col), RC.RoomGrid.rowToY(row), RC.FRONT_Z]);
+      return ed.renderer.project([RC.RoomGrid.colToX(col), RC.RoomGrid.rowToY(row), GRID_Z]);
     }
 
     function mouseToCell(mx, my) {
       if (!ed.renderer) return null;
-      var w = ed.renderer.unprojectToZ(mx, my, RC.FRONT_Z);
+      var w = ed.renderer.unprojectToZ(mx, my, GRID_Z);
       if (!w) return null;
       return [RC.RoomGrid.xToCol(w[0]), RC.RoomGrid.yToRow(w[1])];
+    }
+
+    function wide2StartCol(colFloat) {
+      return Math.max(0, Math.min(RC.RoomGrid.kCols - 2, Math.round(colFloat) - 1));
     }
 
     function decorScreenPos(it, isLight) {
@@ -1697,10 +1944,89 @@
     }
 
     /* ---------- WebGL Frame & 2D Overlay Rendering ---------- */
-    function queueEntities() {
+    function ensureEdgeCubeMeshes(r) {
+      if (!r || !r.cells) return;
+      var kCols = RC.RoomGrid.kCols, kRows = RC.RoomGrid.kRows;
+      var sig = "";
+      for (var i = 0; i < r.cells.length; i++) {
+        if (r.cells[i] === "1") sig += i + ",";
+      }
+      if (r.edgeMeshSig === sig) return;
+      r.edgeMeshSig = sig;
+      if (!sig) {
+        r.edgeMeshFront = null;
+        r.edgeMeshSide = null;
+        return;
+      }
+      var fV = [], fI = [], sV = [], sI = [];
+      var pushFace = function (vArr, iArr, p0, p1, p2, p3, nx, ny, nz) {
+        var base = (vArr.length / 8) | 0;
+        if (base + 4 > 65535) return;
+        vArr.push(
+          p0[0], p0[1], p0[2], nx, ny, nz, 0, 0,
+          p1[0], p1[1], p1[2], nx, ny, nz, 1, 0,
+          p2[0], p2[1], p2[2], nx, ny, nz, 1, 1,
+          p3[0], p3[1], p3[2], nx, ny, nz, 0, 1
+        );
+        iArr.push(base, base + 1, base + 2, base, base + 2, base + 3);
+      };
+      var isEdge = function (c, row) {
+        if (c < 0 || row < 0 || c >= kCols || row >= kRows) return false;
+        return r.cells[row * kCols + c] === "1";
+      };
+      var z0 = 0.0, z1 = RC.FRONT_Z;
+      for (var row = 0; row < kRows; row++) {
+        for (var c = 0; c < kCols; c++) {
+          if (!isEdge(c, row)) continue;
+          var x0 = RC.RoomGrid.colToX(c), x1 = RC.RoomGrid.colToX(c + 1);
+          var y0 = RC.RoomGrid.rowToY(row), y1 = RC.RoomGrid.rowToY(row + 1);
+          // Front face (facing camera +Z)
+          pushFace(fV, fI, [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], 0, 0, 1);
+          // Exterior sides/top/bottom (skip shared internal faces between adjacent '1' cells)
+          if (!isEdge(c - 1, row)) pushFace(sV, sI, [x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], -1, 0, 0);
+          if (!isEdge(c + 1, row)) pushFace(sV, sI, [x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1], 1, 0, 0);
+          if (!isEdge(c, row - 1)) pushFace(sV, sI, [x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1], 0, 1, 0);
+          if (!isEdge(c, row + 1)) pushFace(sV, sI, [x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0], 0, -1, 0);
+        }
+      }
+      r.edgeMeshFront = fI.length ? { vertices: new Float32Array(fV), indices: new Uint16Array(fI) } : null;
+      r.edgeMeshSide = sI.length ? { vertices: new Float32Array(sV), indices: new Uint16Array(sI) } : null;
+    }
+
+    function queueBonusGlow(pos, half, ang, texRel, col, right, up) {
+      if (!texRel || !col) return;
+      var ca = Math.cos(ang), sa = Math.sin(ang);
+      var rx = (right[0] * ca - up[0] * sa) * half;
+      var ry = (right[1] * ca - up[1] * sa) * half;
+      var rz = (right[2] * ca - up[2] * sa) * half;
+      var ux = (right[0] * sa + up[0] * ca) * half;
+      var uy = (right[1] * sa + up[1] * ca) * half;
+      var uz = (right[2] * sa + up[2] * ca) * half;
+      var x = pos[0], y = pos[1], z = pos[2];
+      var verts = new Float32Array([
+        x - rx - ux, y - ry - uy, z - rz - uz, 0, 0, 1, 0, 1,
+        x + rx - ux, y + ry - uy, z + rz - uz, 0, 0, 1, 1, 1,
+        x + rx + ux, y + ry + uy, z + rz + uz, 0, 0, 1, 1, 0,
+        x - rx + ux, y - ry + uy, z - rz + uz, 0, 0, 1, 0, 0
+      ]);
+      var a = col[3] != null ? col[3] : 1;
+      ed.renderer.queueRaw(verts, GL_QUAD_INDICES, texRel, null, [col[0], col[1], col[2], a], "add_alpha", "entities");
+    }
+
+    function queueEntities(cam) {
       var r = ed.room;
       if (!r || !ed.renderer) return;
       var white = [1, 1, 1, 1];
+      if (ed.mode === "room" && ed.layers.edges) {
+        ensureEdgeCubeMeshes(r);
+        var eDim = (ed.layers.dimInactive && ed.tool !== "cells") ? 0.42 : 1.0;
+        if (r.edgeMeshSide) {
+          ed.renderer.queueRaw(r.edgeMeshSide.vertices, r.edgeMeshSide.indices, "", null, [0.36 * eDim, 0.42 * eDim, 0.88 * eDim, 0.46], "alpha", "ctrls");
+        }
+        if (r.edgeMeshFront) {
+          ed.renderer.queueRaw(r.edgeMeshFront.vertices, r.edgeMeshFront.indices, "", null, [0.52 * eDim, 0.58 * eDim, 0.98 * eDim, 0.34], "alpha", "ctrls");
+        }
+      }
       if (ed.layers.monsters) {
         for (var i = 0; i < r.monsters.length; i++) {
           var m = r.monsters[i];
@@ -1711,17 +2037,40 @@
           var tint = ed.renderer.staticTint(p[0], p[1], RC.SceneWorld.kMonsterZ);
           var world = RC.RMat4.mul(RC.RMat4.rotationY(RC.SceneWorld.monsterYaw(m.name)), RC.RMat4.translation(p[0], p[1], RC.SceneWorld.kMonsterZ));
           var tex = (m.level >= 2 && mr.texHard) ? mr.texHard : mr.texEasy;
-          ed.renderer.queue(ed.renderer.getModel(mr.modelRel), tex, world, tint, "solid");
+          ed.renderer.queue(ed.renderer.getModel(mr.modelRel), tex, world, tint, "solid", "entities");
         }
       }
       if (ed.layers.bonuses) {
+        var fx = ed.bonusRes && ed.bonusRes._fx;
+        var camRight = [1, 0, 0], camUp = [0, 1, 0];
+        if (cam && cam.eye && cam.look) {
+          var fwd = [cam.look[0] - cam.eye[0], cam.look[1] - cam.eye[1], cam.look[2] - cam.eye[2]];
+          RC.RMat4.normalize(fwd);
+          var rt = RC.RMat4.cross(fwd, [0, 1, 0]);
+          if (Math.hypot(rt[0], rt[1], rt[2]) > 1e-4) {
+            RC.RMat4.normalize(rt);
+            camRight = rt;
+            camUp = RC.RMat4.cross(rt, fwd);
+            RC.RMat4.normalize(camUp);
+          }
+        }
+        var glowHalf = (fx && fx.size ? fx.size : 0.34) * 0.5;
+        var glowSpeed = (fx && fx.rotSpeed != null) ? fx.rotSpeed : 1.0;
         for (var j = 0; j < r.bonuses.length; j++) {
           var b = r.bonuses[j];
           var br = ed.bonusRes[b.name];
-          if (!br) continue;
+          if (!br || !br.modelRel) continue;
+          var bMdl = ed.renderer.getModel(br.modelRel);
+          if (!bMdl || !bMdl.ok) continue;
           var bDrag = ed.dragging && ed.selKind === "bonus" && ed.selIndex === j;
           var bp = RC.SceneWorld.bonusPos(bDrag ? ed.dragCol : b.col, bDrag ? ed.dragRow : b.row);
-          ed.renderer.queue(ed.renderer.getModel(br.modelRel), br.textureRel, RC.RMat4.translation(bp[0], bp[1], RC.SceneWorld.kBonusZ), white, "solid");
+          if (fx && (br.glowColor || br.glowColor2)) {
+            var ang = ed.mode === "director" ? (ed.dir.time * glowSpeed + j * 0.35) : (j * 0.65);
+            var gPos = [bp[0], bp[1], RC.SceneWorld.kBonusZ - 0.014];
+            if (br.glowColor) queueBonusGlow(gPos, glowHalf, ang, fx.texture, br.glowColor, camRight, camUp);
+            if (br.glowColor2) queueBonusGlow(gPos, glowHalf * 0.92, -ang + 0.4, fx.texture2 || fx.texture, br.glowColor2, camRight, camUp);
+          }
+          ed.renderer.queue(bMdl, br.textureRel, RC.RMat4.translation(bp[0], bp[1], RC.SceneWorld.kBonusZ), white, "solid", "entities");
         }
       }
     }
@@ -1747,12 +2096,17 @@
 
       var kCols = RC.RoomGrid.kCols, kRows = RC.RoomGrid.kRows;
       var quad = function (c0, r0, c1, r1, fill, stroke, lw) {
-        var a = cellToScreen(c0, r0), b = cellToScreen(c1, r1);
-        if (!a || !b) return;
-        var x = Math.min(a[0], b[0]), y = Math.min(a[1], b[1]);
-        var qw = Math.abs(b[0] - a[0]), qh = Math.abs(b[1] - a[1]);
-        if (fill) { ctx2.fillStyle = fill; ctx2.fillRect(x, y, qw, qh); }
-        if (stroke) { ctx2.strokeStyle = stroke; ctx2.lineWidth = lw || 1; ctx2.strokeRect(x, y, qw, qh); }
+        var p0 = cellToScreen(c0, r0), p1 = cellToScreen(c1, r0);
+        var p2 = cellToScreen(c1, r1), p3 = cellToScreen(c0, r1);
+        if (!p0 || !p1 || !p2 || !p3) return;
+        ctx2.beginPath();
+        ctx2.moveTo(p0[0], p0[1]);
+        ctx2.lineTo(p1[0], p1[1]);
+        ctx2.lineTo(p2[0], p2[1]);
+        ctx2.lineTo(p3[0], p3[1]);
+        ctx2.closePath();
+        if (fill) { ctx2.fillStyle = fill; ctx2.fill(); }
+        if (stroke) { ctx2.strokeStyle = stroke; ctx2.lineWidth = lw || 1; ctx2.stroke(); }
       };
 
       if (ed.layers.grid) {
@@ -1772,7 +2126,26 @@
       }
 
       var pa = cellToScreen(0, 0), pb = cellToScreen(1, 0);
-      var cellPx = (pa && pb) ? Math.abs(pb[0] - pa[0]) : 12;
+      var cellPx = (pa && pb) ? Math.hypot(pb[0] - pa[0], pb[1] - pa[1]) : 12;
+
+      // Subtle '1' glyph on front face of 3D Edge cubes
+      if (ed.layers.edges && r.cells && cellPx >= 11) {
+        var edgeAlpha = (ed.layers.dimInactive && ed.tool !== "cells") ? 0.35 : 0.9;
+        ctx2.save();
+        ctx2.globalAlpha = edgeAlpha;
+        ctx2.font = "600 " + Math.max(9, Math.min(13, Math.round(cellPx * 0.5))) + "px 'JetBrains Mono', monospace";
+        ctx2.textAlign = "center";
+        ctx2.textBaseline = "middle";
+        ctx2.fillStyle = "rgba(224, 231, 255, 0.92)";
+        for (var er = 0; er < kRows; er++) {
+          for (var ec = 0; ec < kCols; ec++) {
+            if (r.cells[er * kCols + ec] !== "1") continue;
+            var ep = ed.renderer.project([RC.RoomGrid.colToX(ec + 0.5), RC.RoomGrid.rowToY(er + 0.5), RC.FRONT_Z]);
+            if (ep) ctx2.fillText("1", ep[0], ep[1] + 0.5);
+          }
+        }
+        ctx2.restore();
+      }
 
       if (ed.layers.lights) {
         for (var li = 0; li < r.lights.length; li++) {
@@ -1857,38 +2230,63 @@
         }
       }
 
-      // Decor & light rings overlay
+      // Decor overlay (models only — lights live in dedicated Lights mode)
       if (ed.tool === "decor") {
         var items = r.source.items;
         for (var di = 0; di < items.length; di++) {
           var it = items[di];
+          if (!it.model) continue;
           var dSel = di === ed.decorSel;
-          if (it.model) {
-            var dr = decorScreenRect(di);
-            if (dr) {
-              var dHov = ed.hoverValid && ed.mouseX >= dr[0] && ed.mouseX <= dr[2] && ed.mouseY >= dr[1] && ed.mouseY <= dr[3];
-              if (dSel || dHov) {
-                ctx2.strokeStyle = dSel ? "#4ade80" : "rgba(255,255,255,0.4)";
-                ctx2.lineWidth = dSel ? 2 : 1.2;
-                ctx2.strokeRect(dr[0], dr[1], dr[2] - dr[0], dr[3] - dr[1]);
-              }
+          var dr = decorScreenRect(di);
+          if (dr) {
+            var dHov = ed.hoverValid && ed.mouseX >= dr[0] && ed.mouseX <= dr[2] && ed.mouseY >= dr[1] && ed.mouseY <= dr[3];
+            if (dSel || dHov) {
+              ctx2.strokeStyle = dSel ? "#4ade80" : "rgba(255,255,255,0.45)";
+              ctx2.lineWidth = dSel ? 2 : 1.2;
+              ctx2.strokeRect(dr[0], dr[1], dr[2] - dr[0], dr[3] - dr[1]);
             }
           }
-          if (it.hasLight) {
-            var dp = decorScreenPos(it, true);
-            if (dp) {
-              var lmx = Math.max(it.light.color[0], it.light.color[1], it.light.color[2], 0.001);
-              var cr = Math.round(255 * it.light.color[0] / lmx);
-              var cg = Math.round(255 * it.light.color[1] / lmx);
-              var cb = Math.round(255 * it.light.color[2] / lmx);
-              ctx2.fillStyle = "rgb(" + cr + "," + cg + "," + cb + ")";
-              ctx2.beginPath(); ctx2.arc(dp[0], dp[1], dSel ? 5.2 : 3.6, 0, Math.PI * 2); ctx2.fill();
-              var rad = Math.max(4, (it.light.range / RC.RoomGrid.kCell) * cellPx);
-              ctx2.strokeStyle = dSel ? "#4ade80" : ("rgba(" + cr + "," + cg + "," + cb + ",0.22)");
-              ctx2.lineWidth = dSel ? 1.5 : 1;
-              ctx2.beginPath(); ctx2.arc(dp[0], dp[1], rad, 0, Math.PI * 2); ctx2.stroke();
-            }
+        }
+      }
+
+      // Dedicated Lights mode overlay (light dots + clear radius ring on selected/hovered light)
+      if (ed.tool === "lights") {
+        var lItems = r.source.items;
+        var hovLightIdx = -1, hovDist = 11;
+        if (ed.hoverValid) {
+          for (var hli = 0; hli < lItems.length; hli++) {
+            if (!lItems[hli].hasLight) continue;
+            var hlp = decorScreenPos(lItems[hli], true);
+            if (!hlp) continue;
+            var hd = Math.hypot(hlp[0] - ed.mouseX, hlp[1] - ed.mouseY);
+            if (hd < hovDist) { hovDist = hd; hovLightIdx = hli; }
           }
+        }
+        for (var li2 = 0; li2 < lItems.length; li2++) {
+          var lit = lItems[li2];
+          if (!lit.hasLight) continue;
+          var dp = decorScreenPos(lit, true);
+          if (!dp) continue;
+          var lSel = li2 === ed.decorSel;
+          var lHov = li2 === hovLightIdx;
+          var lmx = Math.max(lit.light.color[0], lit.light.color[1], lit.light.color[2], 0.001);
+          var cr = Math.round(255 * lit.light.color[0] / lmx);
+          var cg = Math.round(255 * lit.light.color[1] / lmx);
+          var cb = Math.round(255 * lit.light.color[2] / lmx);
+          var rad = Math.max(4, (lit.light.range / RC.RoomGrid.kCell) * cellPx);
+          if (lSel || lHov) {
+            ctx2.strokeStyle = lSel ? "#4ade80" : ("rgba(" + cr + "," + cg + "," + cb + ",0.65)");
+            ctx2.lineWidth = lSel ? 1.8 : 1.2;
+            ctx2.beginPath(); ctx2.arc(dp[0], dp[1], rad, 0, Math.PI * 2); ctx2.stroke();
+          } else {
+            ctx2.strokeStyle = "rgba(" + cr + "," + cg + "," + cb + ",0.10)";
+            ctx2.lineWidth = 1;
+            ctx2.beginPath(); ctx2.arc(dp[0], dp[1], rad, 0, Math.PI * 2); ctx2.stroke();
+          }
+          ctx2.fillStyle = "rgb(" + cr + "," + cg + "," + cb + ")";
+          ctx2.strokeStyle = lSel ? "#4ade80" : "rgba(10,12,18,0.85)";
+          ctx2.lineWidth = lSel ? 2 : 1.2;
+          ctx2.beginPath(); ctx2.arc(dp[0], dp[1], lSel ? 5.6 : (lHov ? 4.8 : 3.8), 0, Math.PI * 2); ctx2.fill(); ctx2.stroke();
         }
       }
 
@@ -1901,11 +2299,28 @@
         quad(rc0, rr0, rc1, rr1, "rgba(179,148,255,0.14)", "rgba(179,148,255,0.88)", 1.5);
       }
 
-      // Hovered cell cursor
+      // Hovered cell cursor (matches exact multi-cell brush footprint when painting ladders/doors/exits)
       if (ed.hoverValid) {
         var hc = Math.floor(ed.hoverCol), hr2 = Math.floor(ed.hoverRow);
         if (hc >= 0 && hr2 >= 0 && hc < kCols && hr2 < kRows) {
-          quad(hc, hr2, hc + 1, hr2 + 1, null, "rgba(255,255,255,0.48)", 1.2);
+          if (ed.tool === "cells" && ed.cellTool === "brush") {
+            var hovWide2 = ed.brushCtrl === "ladder" && (ed.brush === "-" || ed.brush === "=" || ed.brush === "C");
+            var hovDoor = ed.brush !== " " && ed.brushCtrl.indexOf("door_") === 0;
+            var hovExit = ed.brush !== " " && ed.brushCtrl === "level_exit";
+            if (hovWide2) {
+              var wc0 = wide2StartCol(ed.hoverCol);
+              quad(wc0, hr2, wc0 + 2, hr2 + 1, "rgba(179,148,255,0.12)", "rgba(255,255,255,0.65)", 1.3);
+            } else if (hovDoor) {
+              quad(hc, Math.max(0, hr2 - 4), hc + 1, hr2 + 1, "rgba(179,148,255,0.12)", "rgba(255,255,255,0.65)", 1.3);
+            } else if (hovExit) {
+              var ec0 = wide2StartCol(ed.hoverCol);
+              quad(ec0, Math.max(0, hr2 - 2), ec0 + 2, hr2 + 1, "rgba(179,148,255,0.12)", "rgba(255,255,255,0.65)", 1.3);
+            } else {
+              quad(hc, hr2, hc + 1, hr2 + 1, null, "rgba(255,255,255,0.48)", 1.2);
+            }
+          } else {
+            quad(hc, hr2, hc + 1, hr2 + 1, null, "rgba(255,255,255,0.48)", 1.2);
+          }
         }
       }
     }
@@ -1963,8 +2378,16 @@
       ed.renderer.layers.shell = ed.layers.shell;
       ed.renderer.layers.lightmap = ed.layers.lightmap;
       ed.renderer.layers.statics = ed.layers.statics;
+      if (ed.mode === "room" && ed.layers.dimInactive) {
+        if (ed.tool === "objects") ed.renderer.setLayerDim({ shell: 0.40, statics: 0.36, ctrls: 1.0, entities: 1.0 });
+        else if (ed.tool === "cells") ed.renderer.setLayerDim({ shell: 1.0, statics: 0.36, ctrls: 0.72, entities: 0.36 });
+        else if (ed.tool === "decor") ed.renderer.setLayerDim({ shell: 0.40, statics: 1.0, ctrls: 0.36, entities: 0.36 });
+        else if (ed.tool === "lights") ed.renderer.setLayerDim({ shell: 0.90, statics: 0.42, ctrls: 0.40, entities: 0.40 });
+      } else {
+        ed.renderer.setLayerDim({ shell: 1.0, statics: 1.0, ctrls: 1.0, entities: 1.0 });
+      }
       if (ed.layers.ctrls || ed.mode === "director") ed.renderer.queueScene(ed.room.scene);
-      queueEntities();
+      queueEntities(cam);
       ed.renderer.render(w, h, cam);
       drawRoomOverlay(w, h);
 
@@ -2001,10 +2424,12 @@
             '<button type="button" class="azle-seg-btn is-active" data-view="grid">' + esc(T("Сетка", "Grid")) + "</button>" +
             '<button type="button" class="azle-seg-btn" data-view="game">3D</button>' +
           "</div>" +
+          '<button type="button" class="azce-btn is-icon azle-room-only" id="azleBtnResetCam" title="' + esc(T("Сбросить камеру во фронтальный 2D-вид", "Reset camera to frontal 2D view")) + '">' + svgIc("cam2d") + "</button>" +
           '<div class="azle-seg azle-room-only" id="azleToolSeg">' +
             '<button type="button" class="azle-seg-btn is-active" data-tool="objects">' + esc(T("Объекты", "Objects")) + "</button>" +
             '<button type="button" class="azle-seg-btn" data-tool="cells">' + esc(T("Клетки", "Cells")) + "</button>" +
             '<button type="button" class="azle-seg-btn" data-tool="decor">' + esc(T("Декор", "Decor")) + "</button>" +
+            '<button type="button" class="azle-seg-btn" data-tool="lights">' + esc(T("Свет", "Lights")) + "</button>" +
           "</div>" +
         "</div>" +
         '<div class="azce-head-actions azle-head-actions">' +
@@ -2053,9 +2478,10 @@
           '<label class="azle-dir-num"><span>×</span><input type="number" id="azleDirSpeed" step="0.1" min="0.1" max="4" value="1"></label>' +
           '<label class="azle-dir-num"><span>' + esc(T("до", "dur")) + '</span><input type="number" id="azleDirDur" step="1" min="2" max="300" value="15"><span>s</span></label>' +
           '<label class="azle-dir-chk"><input type="checkbox" id="azleDirDemoCam"><span>' + esc(T("Демо-камера", "Demo Camera")) + "</span></label>" +
-          '<span class="azle-muted azle-dir-tip">' + esc(T("Пробел — пауза · Двойной клик — ключ · ПКМ — орбита", "Space = play/pause · Double-click = add key · Right-drag = orbit")) + "</span>" +
+          '<span class="azle-muted azle-dir-tip">' + esc(T("Пробел — пауза · ПКМ по таймлайну — добавить ключ · Ctrl+ЛКМ — двигать/тянуть блок", "Space = play/pause · Right-click timeline = add key · Ctrl+drag = move/resize bar")) + "</span>" +
         "</div>" +
         '<div class="azle-tl-wrap"><canvas class="azle-tl-canvas" id="azleDirTlCanvas"></canvas></div>' +
+        '<div class="azle-ctx-menu hidden" id="azleDirTlMenu"></div>' +
       "</div>" +
 
       '<div class="azle-status" id="azleStatusBar"></div>' +
@@ -2080,6 +2506,7 @@
     var palettePane = root.querySelector("#azlePalettePane");
     var bottomDir = root.querySelector("#azleBottomDir");
     var dirTlCanvas = root.querySelector("#azleDirTlCanvas");
+    var dirTlMenu = root.querySelector("#azleDirTlMenu");
     var statusBar = root.querySelector("#azleStatusBar");
     ed.modalHost = root.querySelector("#azleModalHost");
 
@@ -2268,6 +2695,7 @@
         ["lightmap", "Lightmap", null],
         ["statics", T("Декор", "Decor"), r ? r.statics.length : 0],
         ["grid", T("Сетка", "Grid"), null],
+        ["edges", T("Края ('1')", "Edges ('1')"), null],
         ["ctrls", T("Объекты", "Objects"), r ? r.ctrls.length : 0],
         ["monsters", T("Монстры", "Monsters"), r ? r.monsters.length : 0],
         ["bonuses", T("Бонусы", "Bonuses"), r ? r.bonuses.length : 0],
@@ -2284,29 +2712,65 @@
           "</label>"
         );
       }
+      html.push(
+        '<label class="azle-layer-row azle-layer-dim">' +
+          '<input type="checkbox" data-layer="dimInactive"' + (ed.layers.dimInactive ? " checked" : "") + ">" +
+          "<span>" + esc(T("Приглушать неактивные", "Dim inactive")) + "</span>" +
+        "</label>"
+      );
       html.push("</div>");
 
       if (ed.tool === "cells") {
         html.push('<div class="azle-divider"></div>');
         html.push('<div class="azle-sec-title">' + esc(T("Кисть клеток", "Cell Brush")) + "</div>");
-        html.push('<div class="azle-muted">' + esc(T("ЛКМ — рисовать, ПКМ — стереть, Esc — выход", "Left-drag = paint, Right-drag = erase, Esc = exit")) + "</div>");
+        html.push('<div class="azle-muted">' + esc(T("ЛКМ — рисовать, Empty — стереть, ПКМ в 3D — орбита", "Left-drag = paint, Empty = erase, Right-drag in 3D = orbit")) + "</div>");
         html.push('<div class="azle-brush-info">' + esc(T("Символ: ", "Glyph: ")) + "<code>" + esc(ed.brush === " " ? "SPACE" : ed.brush) + "</code>" + (ed.brushCtrl ? (" · <code>$" + esc(ed.brushCtrl) + "</code>") : "") + "</div>");
       } else if (ed.tool === "decor") {
-        if (ed.decorPlace) {
-          html.push('<div class="azle-place-hint">' + esc(T("Кликни в комнате для размещения", "Click inside room to place")) + "</div>");
+        if (ed.decorPlace === 1) {
+          html.push('<div class="azle-place-hint">' + esc(T("Кликни в комнате для размещения декора", "Click inside room to place decor")) + "</div>");
         }
         html.push('<div class="azle-divider"></div>');
-        html.push('<div class="azle-sec-title">' + esc(T("Декор и свет", "Decor & Lights")) + "</div>");
+        html.push('<div class="azle-sec-title">' + esc(T("Декор", "Decor")) + "</div>");
         html.push('<div class="azle-list">');
+        var decCount = 0;
         if (r && r.source.items.length) {
           for (var di = 0; di < r.source.items.length; di++) {
             var it = r.source.items[di];
-            var dlbl = it.model ? stemOf(it.model) : T("Источник света", "Light source");
-            if (it.model && it.hasLight) dlbl += " ☀";
+            if (!it.model) continue;
+            decCount++;
+            var dlbl = stemOf(it.model);
+            if (it.hasLight) dlbl += " ☀";
             html.push('<button type="button" class="azle-list-item' + (ed.decorSel === di ? " is-sel" : "") + '" data-decor-sel="' + di + '">' + esc(dlbl) + "</button>");
           }
-        } else {
-          html.push('<div class="azle-muted">' + esc(T("Нет элементов", "No items")) + "</div>");
+        }
+        if (!decCount) {
+          html.push('<div class="azle-muted">' + esc(T("Нет декора", "No decor items")) + "</div>");
+        }
+        html.push("</div>");
+      } else if (ed.tool === "lights") {
+        if (ed.decorPlace === 2) {
+          html.push('<div class="azle-place-hint">' + esc(T("Кликни в комнате для размещения света", "Click inside room to place light")) + "</div>");
+        }
+        html.push('<div class="azle-divider"></div>');
+        html.push('<div class="azle-sec-title">' + esc(T("Источники света", "Lights")) + "</div>");
+        html.push('<div class="azle-list">');
+        var lCount = 0;
+        if (r && r.source.items.length) {
+          for (var ldi = 0; ldi < r.source.items.length; ldi++) {
+            var lit = r.source.items[ldi];
+            if (!lit.hasLight) continue;
+            lCount++;
+            var llbl = lit.model ? (stemOf(lit.model) + " ☀") : (T("Свет #", "Light #") + lCount);
+            var lhex = rgbToHex(lit.light.color[0], lit.light.color[1], lit.light.color[2]);
+            html.push(
+              '<button type="button" class="azle-list-item' + (ed.decorSel === ldi ? " is-sel" : "") + '" data-decor-sel="' + ldi + '">' +
+                '<i class="azle-light-swatch" style="background:' + lhex + ';"></i>' + esc(llbl) +
+              "</button>"
+            );
+          }
+        }
+        if (!lCount) {
+          html.push('<div class="azle-muted">' + esc(T("Нет источников света", "No lights")) + "</div>");
         }
         html.push("</div>");
       } else {
@@ -2325,7 +2789,7 @@
             }
             html.push("</div></details>");
           };
-          addGroup(T("Контролы", "Controls"), "ctrl", r.ctrls, function (c) { return c.key + (c.tag ? (" · " + c.tag) : ""); }, true);
+          addGroup(T("Контролы", "Controls"), "ctrl", r.ctrls, function (c) { return c.key + (c.tag && c.kind !== "door" ? (" · " + c.tag) : ""); }, true);
           addGroup(T("Монстры", "Monsters"), "monster", r.monsters, function (m) { return m.name + (m.tag ? (" · " + m.tag) : ""); }, true);
           addGroup(T("Бонусы", "Bonuses"), "bonus", r.bonuses, function (b) { return b.name + (b.tag ? (" · " + b.tag) : ""); }, false);
         }
@@ -2385,10 +2849,10 @@
       html.push('<label class="azle-field"><span>back_wall</span><input type="checkbox" id="azleSrcBack"' + (src.backWall ? " checked" : "") + "></label>");
       html.push('<label class="azle-field"><span>tex_wall_scale</span><input type="number" class="azle-inp" id="azleSrcWScale" step="0.01" min="0.001" max="20" value="' + LS.formatNum(src.texWallScale) + '"></label>');
       html.push('<label class="azle-field"><span>tex_floor_scale</span><input type="number" class="azle-inp" id="azleSrcFScale" step="0.01" min="0.001" max="20" value="' + LS.formatNum(src.texFloorScale) + '"></label>');
-      html.push('<label class="azle-field"><span>ladder_cut</span><input type="checkbox" id="azleSrcLCut"' + (src.ladderCut ? " checked" : "") + "></label>");
-      html.push('<label class="azle-field"><span>ladder_cross</span><input type="checkbox" id="azleSrcLCross"' + (src.ladderCross ? " checked" : "") + "></label>");
-      html.push('<label class="azle-field"><span>chain_cut</span><input type="checkbox" id="azleSrcCCut"' + (src.chainCut ? " checked" : "") + "></label>");
-      html.push('<label class="azle-field"><span>chain_cross</span><input type="checkbox" id="azleSrcCCross"' + (src.chainCross ? " checked" : "") + "></label>");
+      html.push('<label class="azle-field"><span>ladder_cut</span><input type="number" class="azle-inp" id="azleSrcLCut" step="0.05" min="0" max="2.5" value="' + LS.formatNum(src.ladderCut) + '"></label>');
+      html.push('<label class="azle-field"><span>ladder_cross</span><input type="number" class="azle-inp" id="azleSrcLCross" step="0.05" min="0" max="1" value="' + LS.formatNum(src.ladderCross) + '"></label>');
+      html.push('<label class="azle-field"><span>chain_cut</span><input type="number" class="azle-inp" id="azleSrcCCut" step="0.05" min="0" max="2.5" value="' + LS.formatNum(src.chainCut) + '"></label>');
+      html.push('<label class="azle-field"><span>chain_cross</span><input type="number" class="azle-inp" id="azleSrcCCross" step="0.05" min="0" max="1" value="' + LS.formatNum(src.chainCross) + '"></label>');
 
       html.push('<div class="azle-divider"></div>');
       html.push('<div class="azle-sec-title">' + esc(T("Деформация задней стены", "Back Wall Deform")) + "</div>");
@@ -2408,7 +2872,7 @@
         );
       }
       html.push('<button type="button" class="azce-btn azle-full-btn" id="azleSrcAddDef">+ ' + esc(T("Точка деформации", "Deform point")) + "</button>");
-      html.push('<div class="azle-muted" style="margin-top:6px;">' + esc(T("Применяется при «Собрать .room» / «Запечь».", "Applied on Build .room / Bake.")) + "</div>");
+      html.push('<div class="azle-muted" style="margin-top:6px;">' + esc(T("Предпросмотр обновляется сразу; для записи .room нажми «Собрать .room».", "Live preview updates immediately; use Build .room to write .room.")) + "</div>");
 
       rightRail.innerHTML = html.join("");
 
@@ -2420,10 +2884,16 @@
       if (saD) saD.addEventListener("change", function () { ed.standaloneMeta.dark = saD.checked; refreshRendererRoom(); scheduleRender(); });
 
       var ambCol = rightRail.querySelector("#azleSrcAmbCol");
-      if (ambCol) ambCol.addEventListener("change", function () {
-        var rgb = hexToRgb(ambCol.value);
-        if (rgb) { src.ambient = rgb; commitSource(); }
-      });
+      if (ambCol) {
+        ambCol.addEventListener("input", function () {
+          var rgb = hexToRgb(ambCol.value);
+          if (rgb) { src.ambient = rgb; updateLiveRoomPreview(true); scheduleRender(); }
+        });
+        ambCol.addEventListener("change", function () {
+          var rgb = hexToRgb(ambCol.value);
+          if (rgb) { src.ambient = rgb; commitSource(); }
+        });
+      }
       rightRail.querySelectorAll("[data-amb]").forEach(function (inp) {
         inp.addEventListener("change", function () {
           src.ambient[parseInt(inp.getAttribute("data-amb"), 10)] = Math.max(0, parseFloat(inp.value) || 0);
@@ -2434,11 +2904,21 @@
         var el = rightRail.querySelector(id);
         if (el) el.addEventListener("change", function () { fn(el.checked); commitSource(); });
       };
+      var bindNum = function (id, lo, hi, fn) {
+        var el = rightRail.querySelector(id);
+        if (el) el.addEventListener("change", function () {
+          var v = parseFloat(el.value);
+          if (!isFinite(v)) v = lo;
+          v = Math.max(lo, Math.min(hi, v));
+          fn(v);
+          commitSource();
+        });
+      };
       bindChk("#azleSrcBack", function (v) { src.backWall = v ? 1 : 0; });
-      bindChk("#azleSrcLCut", function (v) { src.ladderCut = v ? 1 : 0; });
-      bindChk("#azleSrcLCross", function (v) { src.ladderCross = v ? 1 : 0; });
-      bindChk("#azleSrcCCut", function (v) { src.chainCut = v ? 1 : 0; });
-      bindChk("#azleSrcCCross", function (v) { src.chainCross = v ? 1 : 0; });
+      bindNum("#azleSrcLCut", 0, 2.5, function (v) { src.ladderCut = v; });
+      bindNum("#azleSrcLCross", 0, 1.0, function (v) { src.ladderCross = v; });
+      bindNum("#azleSrcCCut", 0, 2.5, function (v) { src.chainCut = v; });
+      bindNum("#azleSrcCCross", 0, 1.0, function (v) { src.chainCross = v; });
 
       var ws = rightRail.querySelector("#azleSrcWScale");
       if (ws) ws.addEventListener("change", function () { src.texWallScale = Math.max(0.001, parseFloat(ws.value) || 1); commitSource(); });
@@ -2532,12 +3012,29 @@
       var hl = rightRail.querySelector("#azleDecHasL");
       if (hl) hl.addEventListener("change", function () { it.hasLight = hl.checked; commitSource(); });
       var rng = rightRail.querySelector("#azleDecRange");
-      if (rng) rng.addEventListener("change", function () { it.light.range = Math.max(0.01, parseFloat(rng.value) || 0.4); commitSource(); });
+      if (rng) {
+        rng.addEventListener("input", function () {
+          it.light.range = Math.max(0.01, parseFloat(rng.value) || 0.4);
+          rebuildDecor(true);
+          scheduleRender();
+        });
+        rng.addEventListener("change", function () { it.light.range = Math.max(0.01, parseFloat(rng.value) || 0.4); commitSource(); });
+      }
       var col = rightRail.querySelector("#azleDecCol");
-      if (col) col.addEventListener("change", function () {
-        var rgb = hexToRgb(col.value);
-        if (rgb) { it.light.color[0] = rgb[0]; it.light.color[1] = rgb[1]; it.light.color[2] = rgb[2]; commitSource(); }
-      });
+      if (col) {
+        col.addEventListener("input", function () {
+          var rgb = hexToRgb(col.value);
+          if (rgb) {
+            it.light.color[0] = rgb[0]; it.light.color[1] = rgb[1]; it.light.color[2] = rgb[2];
+            rebuildDecor(true);
+            scheduleRender();
+          }
+        });
+        col.addEventListener("change", function () {
+          var rgb = hexToRgb(col.value);
+          if (rgb) { it.light.color[0] = rgb[0]; it.light.color[1] = rgb[1]; it.light.color[2] = rgb[2]; commitSource(); }
+        });
+      }
       rightRail.querySelectorAll("[data-lc]").forEach(function (inp) {
         inp.addEventListener("change", function () {
           it.light.color[parseInt(inp.getAttribute("data-lc"), 10)] = Math.max(0, parseFloat(inp.value) || 0);
@@ -2552,7 +3049,7 @@
       var r = ed.room;
       if (!r) { rightRail.innerHTML = ""; return; }
       if (ed.tool !== "objects") {
-        if (ed.tool === "decor" && ed.decorSel >= 0) renderDecorInspector();
+        if ((ed.tool === "decor" || ed.tool === "lights") && ed.decorSel >= 0) renderDecorInspector();
         else renderRoomSourceInspector();
         return;
       }
@@ -2562,14 +3059,27 @@
         var m = r.monsters[ed.selIndex];
         var mNames = ["skull", "j_skull", "snake", "spider", "bat"];
         Object.keys(ed.monsterRes).forEach(function (k) { if (mNames.indexOf(k) === -1) mNames.push(k); });
+        var posCount = (m.name === "bat" || m.name === "j_skull" || m.name === "skull" || (m.posVals && m.posVals.length >= 4))
+          ? 4 : ((m.posVals && m.posVals.length === 3) ? 3 : 2);
+        var p3 = (m.posVals && m.posVals.length > 2) ? m.posVals[2] : (m.name === "bat" ? (m.col + 4) : 3);
+        var p4 = (m.posVals && m.posVals.length > 3) ? m.posVals[3] : (m.name === "bat" ? m.row : 3);
         html.push('<div class="azle-sec-title">' + esc(T("Монстр: ", "Monster: ") + m.name) + "</div>");
         html.push('<label class="azle-field"><span>name</span><select class="azle-inp" id="azleMonName">' +
           mNames.map(function (n) { return '<option value="' + esc(n) + '"' + (m.name === n ? " selected" : "") + ">" + esc(n) + "</option>"; }).join("") +
         "</select></label>");
-        html.push('<div class="azle-field"><span>pos</span><div class="azle-vec">' +
-          '<input type="number" class="azle-inp" id="azleMonCol" step="0.5" value="' + LS.formatNum(m.col) + '">' +
-          '<input type="number" class="azle-inp" id="azleMonRow" step="0.5" value="' + LS.formatNum(m.row) + '">' +
+        html.push('<div class="azle-field"><span>' + (posCount > 2 ? "pos1 / pos2" : "pos") + '</span><div class="azle-vec">' +
+          '<input type="number" class="azle-inp" id="azleMonCol" step="0.5" title="pos1 (X)" value="' + LS.formatNum(m.col) + '">' +
+          '<input type="number" class="azle-inp" id="azleMonRow" step="0.5" title="pos2 (Y)" value="' + LS.formatNum(m.row) + '">' +
         "</div></div>");
+        if (posCount >= 3) {
+          var lbl34 = m.name === "bat" ? "pos3 / pos4" : (posCount === 4 ? "pos3 / pos4" : "pos3");
+          var tip3 = m.name === "bat" ? "pos3 (X2)" : "pos3";
+          var tip4 = m.name === "bat" ? "pos4 (Y2)" : "pos4";
+          html.push('<div class="azle-field"><span>' + lbl34 + '</span><div class="azle-vec">' +
+            '<input type="number" class="azle-inp" id="azleMonPos3" step="0.5" title="' + tip3 + '" value="' + LS.formatNum(p3) + '">' +
+            (posCount >= 4 ? ('<input type="number" class="azle-inp" id="azleMonPos4" step="0.5" title="' + tip4 + '" value="' + LS.formatNum(p4) + '">') : "") +
+          "</div></div>");
+        }
         html.push(
           '<label class="azle-field"><span>dir</span><select class="azle-inp" id="azleMonDir">' +
             '<option value="-1"' + (m.dir < 0 ? " selected" : "") + ">" + esc(T("← Влево (-1)", "← Left (-1)")) + "</option>" +
@@ -2579,19 +3089,30 @@
         html.push('<label class="azle-field"><span>level</span><input type="number" class="azle-inp" id="azleMonLvl" min="0" max="3" step="1" value="' + m.level + '"></label>');
         html.push('<label class="azle-field"><span>tag</span><input type="text" class="azle-inp" id="azleMonTag" value="' + esc(m.tag) + '" spellcheck="false"></label>');
         html.push('<label class="azle-field"><span>decor</span><input type="checkbox" id="azleMonDec"' + (m.decor ? " checked" : "") + "></label>");
-        html.push('<button type="button" class="azce-btn is-danger azle-full-btn" id="azleEntDel" style="margin-top:8px;">' + esc(
-          isSingleInst ? T("Удалить экземпляр", "Delete instance") : T("Удалить", "Delete")
-        ) + "</button>");
+        html.push('<button type="button" class="azce-btn is-danger azle-full-btn" id="azleEntDel" style="margin-top:8px;">' + esc(T("Удалить", "Delete")) + "</button>");
         rightRail.innerHTML = html.join("");
 
         rightRail.querySelector("#azleMonName").addEventListener("change", function (ev) { commitPick("monster", m.node, [["name", LS.quote(ev.target.value)]]); });
         var commitMPos = function () {
           var c = parseFloat(rightRail.querySelector("#azleMonCol").value) || 0;
           var rw = parseFloat(rightRail.querySelector("#azleMonRow").value) || 0;
-          commitPick("monster", m.node, [["pos", posValuePreserveTail("monster", m.node, "pos", c, rw)]]);
+          var el3 = rightRail.querySelector("#azleMonPos3");
+          var el4 = rightRail.querySelector("#azleMonPos4");
+          if (el3) {
+            var v3 = parseFloat(el3.value) || 0;
+            var posStr = LS.formatNum(c) + " " + LS.formatNum(rw) + " " + LS.formatNum(v3);
+            if (el4) posStr += " " + LS.formatNum(parseFloat(el4.value) || 0);
+            commitPick("monster", m.node, [["pos", posStr]]);
+          } else {
+            commitPick("monster", m.node, [["pos", posValuePreserveTail("monster", m.node, "pos", c, rw)]]);
+          }
         };
         rightRail.querySelector("#azleMonCol").addEventListener("change", commitMPos);
         rightRail.querySelector("#azleMonRow").addEventListener("change", commitMPos);
+        var elM3 = rightRail.querySelector("#azleMonPos3");
+        if (elM3) elM3.addEventListener("change", commitMPos);
+        var elM4 = rightRail.querySelector("#azleMonPos4");
+        if (elM4) elM4.addEventListener("change", commitMPos);
         rightRail.querySelector("#azleMonDir").addEventListener("change", function (ev) { commitPick("monster", m.node, [["dir", ev.target.value]]); });
         rightRail.querySelector("#azleMonLvl").addEventListener("change", function (ev) { commitPick("monster", m.node, [["level", String(Math.max(0, Math.min(3, parseInt(ev.target.value, 10) || 0)))]]); });
         rightRail.querySelector("#azleMonTag").addEventListener("change", function (ev) {
@@ -2926,10 +3447,10 @@
           icon: "",
           swatch: "#f2c14e",
           glyph: "☀",
-          selected: ed.decorPlace === 2,
+          selected: ed.tool === "lights" && ed.decorPlace === 2,
           pick: function () {
             ed.placeKind = "";
-            ed.tool = "decor";
+            ed.tool = "lights";
             ed.decorPlace = 2;
           }
         });
@@ -3070,6 +3591,35 @@
       updateWallPreview();
     }
 
+    function pickCellItemAt(col, row) {
+      if (!ed.room || !ed.room.cells) return null;
+      var kCols = RC.RoomGrid.kCols, kRows = RC.RoomGrid.kRows;
+      var at = function (c, r) {
+        if (c < 0 || r < 0 || c >= kCols || r >= kRows) return " ";
+        return ed.room.cells[r * kCols + c] || " ";
+      };
+      var ch = at(col, row);
+      if (ch === "t") ch = "|";
+      var wantCtrl = null;
+      if (ch === "C") {
+        var pairedH = at(col - 1, row) === "C" || at(col + 1, row) === "C";
+        var vRun = 1;
+        for (var u = row - 1; u >= 0 && at(col, u) === "C"; u--) vRun++;
+        for (var d = row + 1; d < kRows && at(col, d) === "C"; d++) vRun++;
+        wantCtrl = (!pairedH && vRun >= 3) ? "door_c" : "ladder";
+      } else if (ch === "E") {
+        var pairedE = at(col - 1, row) === "E" || at(col + 1, row) === "E";
+        wantCtrl = pairedE ? "level_exit" : "door_e";
+      }
+      for (var i = 0; i < CELL_ITEMS.length; i++) {
+        var ci = CELL_ITEMS[i];
+        if (ci.cell !== ch) continue;
+        if (wantCtrl !== null && ci.ctrl !== wantCtrl) continue;
+        return ci;
+      }
+      return { cell: ch, ctrl: "", ru: ch, en: ch };
+    }
+
     function paintBrushAt(col, row, isDrag) {
       var isDoor = ed.brushCtrl.indexOf("door_") === 0;
       var isExit = ed.brushCtrl === "level_exit";
@@ -3078,11 +3628,12 @@
         if (isDrag) return;
         var h = isDoor ? 5 : 3;
         var w = isDoor ? 1 : 2;
+        var sc0 = isExit ? wide2StartCol(ed.hoverCol) : col;
         for (var dy = 0; dy < h; dy++) {
-          for (var dx = 0; dx < w; dx++) setCellChar(col + dx, row - dy, ed.paintChar);
+          for (var dx = 0; dx < w; dx++) setCellChar(sc0 + dx, row - dy, ed.paintChar);
         }
       } else if (isWide2) {
-        var c0 = Math.min(col, RC.RoomGrid.kCols - 2);
+        var c0 = wide2StartCol(ed.hoverCol);
         setCellChar(c0, row, ed.paintChar);
         setCellChar(c0 + 1, row, ed.paintChar);
       } else {
@@ -3093,6 +3644,16 @@
     function vpLocalPos(ev) {
       var r = ovCanvas.getBoundingClientRect();
       return [ev.clientX - r.left, ev.clientY - r.top];
+    }
+
+    // Suppress global Aurora spotlight inside the Room/Director/Atlas viewport
+    if (vpWrap) {
+      vpWrap.addEventListener("pointerenter", function () { document.body.classList.add("in-canvas-surface"); });
+      vpWrap.addEventListener("pointerleave", function () { document.body.classList.remove("in-canvas-surface"); });
+    }
+    if (atlasWrap) {
+      atlasWrap.addEventListener("pointerenter", function () { document.body.classList.add("in-canvas-surface"); });
+      atlasWrap.addEventListener("pointerleave", function () { document.body.classList.remove("in-canvas-surface"); });
     }
 
     ovCanvas.addEventListener("contextmenu", function (ev) { ev.preventDefault(); });
@@ -3111,7 +3672,7 @@
         var cam = { ortho: true, fovY: Math.PI / 4, orthoH: 3.0, eye: [0, 0, 10], look: [0, 0, 0] };
         var h = Math.max(1, vpWrap.clientHeight);
         updateCamera(cam, vpWrap.clientWidth / h);
-        var worldH = cam.ortho ? cam.orthoH : (2.0 * Math.max(0.2, cam.eye[2] - RC.FRONT_Z) * Math.tan(cam.fovY * 0.5));
+        var worldH = cam.ortho ? cam.orthoH : (2.0 * Math.max(0.2, cam.eye[2] - GRID_Z) * Math.tan(cam.fovY * 0.5));
         var perPx = worldH / h;
         ed.camera.panX -= dx * perPx;
         ed.camera.panY += dy * perPx;
@@ -3126,6 +3687,58 @@
       }
 
       if (ed.mode === "director") {
+        if (ed.dir.noteDrag && ed.room) {
+          var nd = ed.dir.noteDrag;
+          var eEff = Math.max(0.15, nd.ease || 1.0);
+          var moveDivX = nd.sx * (nd.hasArrow ? eEff : 1.0);
+          var moveDivY = nd.sy * (nd.hasArrow ? eEff : 1.0);
+          var szDivX = nd.sx * eEff;
+          var szDivY = nd.sy * eEff;
+          var dpx = p[0] - nd.startX;
+          var dpy = p[1] - nd.startY;
+          var nScr = nd.origScr.slice();
+          var nSz = nd.origSz.slice();
+          var nArrow = nd.origArrow ? nd.origArrow.slice() : null;
+          var nArrowEnd = nd.origArrowEnd ? nd.origArrowEnd.slice() : null;
+          var m = nd.mode;
+          if (m === "move") {
+            nScr[0] = Math.round(nd.origScr[0] + dpx / moveDivX);
+            nScr[1] = Math.round(nd.origScr[1] - dpy / moveDivY);
+          } else if (m === "arrow_end" && nArrowEnd) {
+            nArrowEnd[0] = Math.round(nd.origArrowEnd[0] + dpx / szDivX);
+            nArrowEnd[1] = Math.round(nd.origArrowEnd[1] - dpy / szDivY);
+          } else if (m === "arrow_ptr" && nArrow && ed.renderer) {
+            var az = nArrow[2] * RC.RoomGrid.kCell + 0.05;
+            var hitW = ed.renderer.unprojectToZ(p[0], p[1], az);
+            if (hitW) {
+              var ip = RC.worldToItemPos(hitW);
+              nArrow[0] = Math.round(ip[0] * 10) / 10;
+              nArrow[1] = Math.round(ip[1] * 10) / 10;
+            }
+          } else {
+            var vx = dpx / szDivX;
+            var vyDown = dpy / szDivY;
+            if (m.indexOf("e") !== -1) {
+              nSz[0] = Math.max(24, Math.round(nd.origSz[0] + vx));
+            }
+            if (m.indexOf("w") !== -1) {
+              var dw = Math.min(nd.origSz[0] - 24, vx);
+              nScr[0] = Math.round(nd.origScr[0] + dw);
+              nSz[0] = Math.max(24, Math.round(nd.origSz[0] - dw));
+            }
+            if (m.indexOf("s") !== -1) {
+              nSz[1] = Math.max(18, Math.round(nd.origSz[1] + vyDown));
+            }
+            if (m.indexOf("n") !== -1) {
+              var dh = Math.min(nd.origSz[1] - 18, vyDown);
+              nScr[1] = Math.round(nd.origScr[1] - dh);
+              nSz[1] = Math.max(18, Math.round(nd.origSz[1] - dh));
+            }
+          }
+          ed.dir.noteLive = { idx: nd.idx, scr: nScr, sz: nSz, arrow: nArrow, arrowEnd: nArrowEnd };
+          scheduleRender();
+          return;
+        }
         if (ed.dir.dragKey && ed.room && ed.room.demo && ed.room.demo.loaded) {
           var keys = ed.dir.keyView ? ed.room.demo.view : ed.room.demo.cam;
           if (ed.dir.keyIdx >= 0 && ed.dir.keyIdx < keys.length && Dir) {
@@ -3135,9 +3748,16 @@
               scheduleRender();
             }
           }
+          return;
+        }
+        if (Dir && Dir.hitTestDirectorNote) {
+          var nHit = Dir.hitTestDirectorNote(ed, p[0], p[1]);
+          ovCanvas.style.cursor = nHit ? (nHit.cursor || "move") : "crosshair";
         }
         return;
       }
+
+      ovCanvas.style.cursor = (ed.tool === "cells" && ed.cellTool === "pick") ? "copy" : "crosshair";
 
       // Room mode drag interactions
       if (ed.tool === "cells" && ed.painting) {
@@ -3145,12 +3765,12 @@
           paintBrushAt(Math.floor(ed.hoverCol), Math.floor(ed.hoverRow), true);
         }
         scheduleRender();
-      } else if (ed.tool === "decor" && ed.decorDrag && ed.room && ed.decorSel >= 0 && ed.hoverValid) {
+      } else if ((ed.tool === "decor" || ed.tool === "lights") && ed.decorDrag && ed.room && ed.decorSel >= 0 && ed.hoverValid) {
         var dStep = ev.altKey ? 0.01 : 0.5;
         var it = ed.room.source.items[ed.decorSel];
         it.pos[0] = Math.round((ed.hoverCol - ed.decorOffCol) / dStep) * dStep;
         it.pos[1] = Math.round((ed.hoverRow - ed.decorOffRow) / dStep) * dStep;
-        rebuildDecor();
+        rebuildDecor(it.hasLight);
         scheduleRender();
       } else if (ed.tool === "objects" && ed.dragging && ed.hoverValid) {
         var oStep = ev.altKey ? 0.01 : 0.5;
@@ -3164,7 +3784,7 @@
     });
 
     ovCanvas.addEventListener("pointerleave", function () {
-      if (!camDragMode && !ed.dragging && !ed.painting && !ed.decorDrag) {
+      if (!camDragMode && !ed.dragging && !ed.painting && !ed.decorDrag && !ed.dir.noteDrag) {
         ed.hoverValid = false;
         renderStatusBar();
         scheduleRender();
@@ -3172,6 +3792,7 @@
     });
 
     ovCanvas.addEventListener("pointerdown", function (ev) {
+      if (dirTlMenu) dirTlMenu.classList.add("hidden");
       var p = vpLocalPos(ev);
       camDragX = p[0]; camDragY = p[1];
       ed.mouseX = p[0]; ed.mouseY = p[1];
@@ -3193,55 +3814,97 @@
           try { ovCanvas.setPointerCapture(ev.pointerId); } catch (_) {}
           return;
         }
-        if (ev.button === 0 && Dir && ed.room && ed.room.demo.loaded && !ed.dir.demoCam) {
-          var pk = Dir.pickDirectorKey(ed, p[0], p[1]);
-          if (pk) {
-            ed.dir.keyIdx = pk.idx;
-            ed.dir.keyView = pk.view;
-            ed.dir.noteIdx = -1;
-            var k = (pk.view ? ed.room.demo.view : ed.room.demo.cam)[pk.idx];
-            ed.dir.dragPlane = k.pos.slice();
-            ed.dir.dragNormal = ed.dir.camForward.slice();
-            ed.dir.dragKey = true;
+        if (ev.button === 0 && Dir && ed.room) {
+          var nHit = Dir.hitTestDirectorNote ? Dir.hitTestDirectorNote(ed, p[0], p[1]) : null;
+          if (nHit) {
+            ed.dir.noteIdx = nHit.idx;
+            ed.dir.keyIdx = -1;
+            var nb = nHit.box;
+            ed.dir.noteDrag = {
+              idx: nHit.idx,
+              mode: nHit.mode,
+              startX: p[0],
+              startY: p[1],
+              sx: nb.sx,
+              sy: nb.sy,
+              ease: nb.ease,
+              hasArrow: nb.hasArrow,
+              origScr: nb.scr.slice(),
+              origSz: nb.sz.slice(),
+              origArrow: nb.hasArrow ? nb.arrow.slice() : null,
+              origArrowEnd: nb.hasArrow ? nb.arrowEnd.slice() : null
+            };
+            ed.dir.noteLive = {
+              idx: nHit.idx,
+              scr: nb.scr.slice(),
+              sz: nb.sz.slice(),
+              arrow: nb.hasArrow ? nb.arrow.slice() : null,
+              arrowEnd: nb.hasArrow ? nb.arrowEnd.slice() : null
+            };
             try { ovCanvas.setPointerCapture(ev.pointerId); } catch (_) {}
             renderPanels();
             scheduleRender();
+            return;
+          }
+          if (ed.room.demo.loaded && !ed.dir.demoCam) {
+            var pk = Dir.pickDirectorKey(ed, p[0], p[1]);
+            if (pk) {
+              ed.dir.keyIdx = pk.idx;
+              ed.dir.keyView = pk.view;
+              ed.dir.noteIdx = -1;
+              var k = (pk.view ? ed.room.demo.view : ed.room.demo.cam)[pk.idx];
+              ed.dir.dragPlane = k.pos.slice();
+              ed.dir.dragNormal = ed.dir.camForward.slice();
+              ed.dir.dragKey = true;
+              try { ovCanvas.setPointerCapture(ev.pointerId); } catch (_) {}
+              renderPanels();
+              scheduleRender();
+            }
           }
         }
         return;
       }
 
-      // 3D Orbit with right-drag when in 3D view & Objects tool (and not cancelling placement)
-      if (ev.button === 2 && ed.camera.view === "game" && ed.tool === "objects" && !ed.placeKind) {
+      // 3D Orbit with right-drag in 3D view across all Room tools (when not cancelling placement)
+      if (ev.button === 2 && ed.camera.view === "game" && !ed.placeKind && !ed.decorPlace) {
         camDragMode = "orbit";
         try { ovCanvas.setPointerCapture(ev.pointerId); } catch (_) {}
         return;
       }
 
       if (ed.tool === "cells") {
-        if (!ed.room || !ed.room.sourceDoc.loaded || !ed.hoverValid) return;
+        if (!ed.room || !ed.room.sourceDoc.loaded || !ed.hoverValid || ev.button !== 0) return;
         var col = Math.floor(ed.hoverCol), row = Math.floor(ed.hoverRow);
         if (col < 0 || row < 0 || col >= RC.RoomGrid.kCols || row >= RC.RoomGrid.kRows) return;
         if (ed.cellTool === "pick") {
-          ed.brush = ed.room.cells[row * RC.RoomGrid.kCols + col];
-          ed.brushCtrl = "";
+          var picked = pickCellItemAt(col, row);
+          if (picked) {
+            ed.brush = picked.cell;
+            ed.brushCtrl = picked.ctrl;
+            ed.cellTool = "brush";
+            setStatus(T("Выбрано пипеткой: ", "Picked: ") + T(picked.ru, picked.en), false);
+          }
           renderPanels();
           renderPalette();
+          scheduleRender();
           return;
         }
-        if (ev.button === 0 || ev.button === 2) {
-          ed.painting = true;
-          ed.paintChar = (ev.button === 2) ? " " : ed.brush;
-          ed.rectCol = ed.hoverCol;
-          ed.rectRow = ed.hoverRow;
-          if (ed.cellTool === "brush") paintBrushAt(col, row, false);
-          try { ovCanvas.setPointerCapture(ev.pointerId); } catch (_) {}
-          scheduleRender();
+        ed.painting = true;
+        ed.paintChar = ed.brush;
+        ed.paintTxDocs = [];
+        ed.rectCol = ed.hoverCol;
+        ed.rectRow = ed.hoverRow;
+        if (ed.paintChar !== " " && ed.brushCtrl) {
+          ensureCtrlBlock(ed.brushCtrl, ed.paintTxDocs);
         }
+        if (ed.cellTool === "brush") paintBrushAt(col, row, false);
+        try { ovCanvas.setPointerCapture(ev.pointerId); } catch (_) {}
+        scheduleRender();
         return;
       }
 
-      if (ed.tool === "decor") {
+      if (ed.tool === "decor" || ed.tool === "lights") {
+        var isLightsMode = ed.tool === "lights";
         if (ed.decorPlace && ev.button === 2) { ed.decorPlace = 0; renderPalette(); renderPanels(); return; }
         if (!ed.room || !ed.room.sourceDoc.loaded || ev.button !== 0) return;
         if (ed.decorPlace && ed.hoverValid) {
@@ -3253,7 +3916,7 @@
             alight: false, alpha: 0, fps: 0,
             hasLight: false, light: { offs: [0, 0, 0], range: 0.4, color: [0.7, 0.7, 0.7, 0] }
           };
-          if (ed.decorPlace === 1) {
+          if (ed.decorPlace === 1 && !isLightsMode) {
             newIt.model = ed.decorModel;
             for (var k = 0; k < ed.room.source.items.length; k++) {
               if (ed.room.source.items[k].model === newIt.model && ed.room.source.items[k].texture) {
@@ -3273,18 +3936,19 @@
           renderPalette();
           return;
         }
-        // Pick existing light or static
+        // Pick existing static (Decor mode) OR light (Lights mode)
         var items = ed.room.source.items;
         var best = -1, bestD = 12.0, bestArea = 1e18;
         for (var i = 0; i < items.length; i++) {
-          if (items[i].hasLight) {
+          if (isLightsMode) {
+            if (!items[i].hasLight) continue;
             var lp = decorScreenPos(items[i], true);
             if (lp) {
               var d = Math.hypot(lp[0] - p[0], lp[1] - p[1]);
-              if (d < bestD) { bestD = d; best = i; bestArea = 0; }
+              if (d < bestD) { bestD = d; best = i; }
             }
-          }
-          if (bestArea > 0 && items[i].model) {
+          } else {
+            if (!items[i].model) continue;
             var dr = decorScreenRect(i);
             if (dr && p[0] >= dr[0] && p[0] <= dr[2] && p[1] >= dr[1] && p[1] <= dr[3]) {
               var area = (dr[2] - dr[0]) * (dr[3] - dr[1]);
@@ -3353,6 +4017,37 @@
         try { ovCanvas.releasePointerCapture(ev.pointerId); } catch (_) {}
         return;
       }
+      if (ed.dir.noteDrag) {
+        var nd = ed.dir.noteDrag;
+        var live = ed.dir.noteLive;
+        ed.dir.noteDrag = null;
+        ed.dir.noteLive = null;
+        try { ovCanvas.releasePointerCapture(ev.pointerId); } catch (_) {}
+        if (live && ed.room && ed.room.ctrlDoc && ed.room.ctrlDoc.root) {
+          var nc = ed.room.ctrls[nd.idx];
+          var nNode = nc ? ed.room.ctrlDoc.root.children[nc.node] : null;
+          if (nNode) {
+            var edits = [];
+            if (live.scr[0] !== nd.origScr[0] || live.scr[1] !== nd.origScr[1]) {
+              edits.push(["scr_pos", LS.formatNum(live.scr[0]) + " " + LS.formatNum(live.scr[1])]);
+            }
+            if (live.sz[0] !== nd.origSz[0] || live.sz[1] !== nd.origSz[1]) {
+              edits.push(["scr_size", LS.formatNum(live.sz[0]) + " " + LS.formatNum(live.sz[1])]);
+            }
+            if (live.arrowEnd && nd.origArrowEnd &&
+                (live.arrowEnd[0] !== nd.origArrowEnd[0] || live.arrowEnd[1] !== nd.origArrowEnd[1])) {
+              edits.push(["arrow_end", LS.formatNum(live.arrowEnd[0]) + " " + LS.formatNum(live.arrowEnd[1])]);
+            }
+            if (live.arrow && nd.origArrow &&
+                (live.arrow[0] !== nd.origArrow[0] || live.arrow[1] !== nd.origArrow[1] || live.arrow[2] !== nd.origArrow[2])) {
+              edits.push(["arrow_ptr", LS.formatNum(live.arrow[0]) + " " + LS.formatNum(live.arrow[1]) + " " + LS.formatNum(live.arrow[2])]);
+            }
+            if (edits.length) commitDoc(ed.room.ctrlDoc, nNode, edits);
+          }
+        }
+        scheduleRender();
+        return;
+      }
       if (ed.dir.dragKey) {
         ed.dir.dragKey = false;
         try { ovCanvas.releasePointerCapture(ev.pointerId); } catch (_) {}
@@ -3379,10 +4074,9 @@
         }
         ed.painting = false;
         try { ovCanvas.releasePointerCapture(ev.pointerId); } catch (_) {}
-        var erase = ed.paintChar === " ";
-        var txDocs = [];
-        var srcChanged = commitSource(txDocs);
-        if (!erase && ed.brushCtrl && srcChanged) ensureCtrlBlock(ed.brushCtrl, txDocs);
+        var txDocs = ed.paintTxDocs || [];
+        ed.paintTxDocs = null;
+        commitSource(txDocs);
         if (txDocs.length && ed.room) {
           ed.room.undoOrder.push(txDocs.length === 1 ? txDocs[0] : txDocs);
           ed.room.redoOrder.length = 0;
@@ -3421,9 +4115,12 @@
     ovCanvas.addEventListener("pointercancel", function () {
       camDragMode = "";
       ed.dir.dragKey = false;
+      ed.dir.noteDrag = null;
+      ed.dir.noteLive = null;
       ed.dragging = false;
       if (ed.painting || ed.decorDrag) {
         ed.painting = false;
+        ed.paintTxDocs = null;
         ed.decorDrag = false;
         if (ed.room) {
           ed.room.sourceHash = "";
@@ -3465,6 +4162,18 @@
         scheduleRender();
       });
     });
+    var btnResetCam = root.querySelector("#azleBtnResetCam");
+    if (btnResetCam) {
+      btnResetCam.onclick = function () {
+        ed.camera.orbitYaw = 0;
+        ed.camera.orbitPitch = 0;
+        ed.camera.panX = 0;
+        ed.camera.panY = 0;
+        ed.camera.zoom = 1.0;
+        syncToolbarState();
+        scheduleRender();
+      };
+    }
     root.querySelectorAll("[data-tool]").forEach(function (b) {
       b.addEventListener("click", function () {
         var next = b.getAttribute("data-tool");
@@ -3472,6 +4181,7 @@
         ed.tool = next;
         ed.placeKind = "";
         ed.decorPlace = 0;
+        ed.decorSel = -1;
         ed.painting = ed.dragging = ed.decorDrag = false;
         syncToolbarState();
         renderPanels();
@@ -3558,10 +4268,43 @@
     });
 
     if (Atlas && atlasCanvas) Atlas.bindAtlasCanvas(atlasCanvas, atlasMenu, ed);
-    if (Dir && dirTlCanvas) Dir.bindTimelineCanvas(dirTlCanvas, ed);
+    if (Dir && dirTlCanvas) Dir.bindTimelineCanvas(dirTlCanvas, dirTlMenu, ed);
+
+    function onDocPointerDown(ev) {
+      if (dirTlMenu && !dirTlMenu.classList.contains("hidden") && !dirTlMenu.contains(ev.target)) {
+        dirTlMenu.classList.add("hidden");
+      }
+    }
+    document.addEventListener("pointerdown", onDocPointerDown, true);
+
+    function onKeyUp(ev) {
+      if (disposed) return;
+      if (ev.key === "Control" || ev.key === "Meta") {
+        var nextC = !!(ev.ctrlKey || ev.metaKey);
+        if (ed.dir.ctrlHeld !== nextC) {
+          ed.dir.ctrlHeld = nextC;
+          if (ed.mode === "director" && Dir && dirTlCanvas) Dir.drawTimelineCanvas(dirTlCanvas, ed);
+        }
+      }
+    }
+    function onWinBlur() {
+      if (disposed) return;
+      if (ed.dir.ctrlHeld) {
+        ed.dir.ctrlHeld = false;
+        if (ed.mode === "director" && Dir && dirTlCanvas) Dir.drawTimelineCanvas(dirTlCanvas, ed);
+      }
+    }
+    win.addEventListener("keyup", onKeyUp, true);
+    win.addEventListener("blur", onWinBlur);
 
     function onKeyDown(ev) {
       if (disposed || win._azGameHasFocus || !win.AzCustomEditors || !win.AzCustomEditors.isActiveBox(box)) return;
+      if ((ev.key === "Control" || ev.key === "Meta") && ed.mode === "director") {
+        if (!ed.dir.ctrlHeld) {
+          ed.dir.ctrlHeld = true;
+          if (Dir && dirTlCanvas) Dir.drawTimelineCanvas(dirTlCanvas, ed);
+        }
+      }
       var target = ev.target;
       var tag = (target && target.tagName || "").toUpperCase();
       var inputType = tag === "INPUT" ? String(target.type || "text").toLowerCase() : "";
@@ -3594,14 +4337,50 @@
         redo();
       } else if (code === "Delete" || code === "Backspace" || ev.key === "Delete" || ev.key === "Backspace") {
         if (ed.mode === "room") {
-          if (ed.tool === "decor" && ed.decorSel >= 0) { ev.preventDefault(); removeDecor(); }
+          if ((ed.tool === "decor" || ed.tool === "lights") && ed.decorSel >= 0) { ev.preventDefault(); removeDecor(); }
           else if (ed.tool === "objects" && ed.selKind) { ev.preventDefault(); removeSelected(); }
+        } else if (ed.mode === "director" && ed.room) {
+          if (ed.dir.noteIdx >= 0 && ed.room.ctrls[ed.dir.noteIdx] && ed.room.ctrls[ed.dir.noteIdx].kind === "note") {
+            ev.preventDefault();
+            var nn = ed.room.ctrlDoc.root.children[ed.room.ctrls[ed.dir.noteIdx].node];
+            if (nn) {
+              ed.room.ctrlDoc.removeBlock(nn);
+              ed.room.undoOrder.push(ed.room.ctrlDoc);
+              ed.room.redoOrder.length = 0;
+              ed.dir.noteIdx = -1;
+              reparseRoomDocs();
+              markDirty();
+              renderPanels();
+              scheduleRender();
+            }
+          } else if (ed.dir.keyIdx >= 0 && ed.room.demo && ed.room.demo.loaded && Dir) {
+            ev.preventDefault();
+            var dKeys = ed.dir.keyView ? ed.room.demo.view : ed.room.demo.cam;
+            var kn = Dir.demoKeyNode(ed.room, dKeys[ed.dir.keyIdx]);
+            if (kn) {
+              ed.room.demoDoc.removeBlock(kn);
+              ed.room.undoOrder.push(ed.room.demoDoc);
+              ed.room.redoOrder.length = 0;
+              ed.dir.keyIdx = -1;
+              reparseRoomDocs();
+              markDirty();
+              renderPanels();
+              scheduleRender();
+            }
+          }
         } else if (ed.mode === "atlas" && Atlas && ed.atlas.selId >= 0) {
           ev.preventDefault();
           Atlas.openDeleteModal(ed, ed.atlas.selId);
         }
       } else if (code === "Escape" || ev.key === "Escape") {
-        if (ed.placeKind || ed.decorPlace || ed.tool === "cells") {
+        if (dirTlMenu) dirTlMenu.classList.add("hidden");
+        if (ed.mode === "director" && (ed.dir.keyIdx >= 0 || ed.dir.noteIdx >= 0)) {
+          ev.preventDefault();
+          ed.dir.keyIdx = -1;
+          ed.dir.noteIdx = -1;
+          renderPanels();
+          scheduleRender();
+        } else if (ed.placeKind || ed.decorPlace || ed.tool === "cells") {
           ev.preventDefault();
           cancelPalettePick();
         }
@@ -3653,6 +4432,7 @@
       },
       onDeactivate: function () {
         ed.dir.playing = false;
+        document.body.classList.remove("in-canvas-surface");
       },
       onTextUpdate: function (nextText) {
         if (suppressHostTextUpdate) return;
@@ -3686,8 +4466,12 @@
       dispose: function () {
         disposed = true;
         cancelBake();
+        document.body.classList.remove("in-canvas-surface");
         if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
         win.removeEventListener("keydown", onKeyDown, true);
+        win.removeEventListener("keyup", onKeyUp, true);
+        win.removeEventListener("blur", onWinBlur);
+        document.removeEventListener("pointerdown", onDocPointerDown, true);
         if (ro) { try { ro.disconnect(); } catch (_) {} ro = null; }
         if (ed.renderer) { ed.renderer.dispose(); ed.renderer = null; }
       }

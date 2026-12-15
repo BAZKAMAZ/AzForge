@@ -121,8 +121,9 @@
     var sample = raw.length > 262144 ? raw.slice(0, 262144) : raw;
     var clean = stripAzComments(sample);
 
-    // Strip quoted strings so "$menu {" inside prose/docs cannot false-trigger
-    var noStr = clean.replace(/"(?:\\.|[^"\\])*"/g, '""');
+    // Strip single-line quoted strings so "$menu {" inside prose cannot false-trigger,
+    // while orphan quotes from commented-out multiline strings (e.g. level_1.txt) never swallow blocks.
+    var noStr = clean.replace(/"(?:\\.|[^"\\\r\n])*"/g, '""');
 
     var blockSet = Object.create(null);
     var tokens = [];

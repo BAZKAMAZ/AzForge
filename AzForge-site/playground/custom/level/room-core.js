@@ -72,7 +72,7 @@
     rotationX: function (a) {
       var r = RMat4.identity();
       var c = Math.cos(a), s = Math.sin(a);
-      r[5] = c; r[6] = s; r[9] = -s; r[10] = c;
+      r[5] = c; r[6] = -s; r[9] = s; r[10] = c;
       return r;
     },
     rotationY: function (a) {
@@ -84,7 +84,7 @@
     rotationZ: function (a) {
       var r = RMat4.identity();
       var c = Math.cos(a), s = Math.sin(a);
-      r[0] = c; r[1] = s; r[4] = -s; r[5] = c;
+      r[0] = c; r[1] = -s; r[4] = s; r[5] = c;
       return r;
     },
     dot: function (a, b) {
@@ -655,11 +655,11 @@
     var sy = Math.max(-1, Math.min(1, -R[0][2]));
     var rot = [0, Math.asin(sy), 0];
     if (Math.abs(Math.cos(rot[1])) > 1e-4) {
-      rot[2] = Math.atan2(R[0][1], R[0][0]);
-      rot[0] = Math.atan2(R[1][2], R[2][2]);
+      rot[2] = Math.atan2(-R[0][1], R[0][0]);
+      rot[0] = Math.atan2(-R[1][2], R[2][2]);
     } else {
       rot[2] = 0;
-      rot[0] = sy > 0 ? Math.atan2(-R[2][1], R[1][1]) : Math.atan2(R[2][1], R[1][1]);
+      rot[0] = Math.atan2(R[2][1], R[1][1]);
     }
     return { scale: scale, rotate: rot, world: [m[12], m[13], m[14]] };
   }
@@ -1256,6 +1256,253 @@
     return finalizeLightmapTexels(quads, texels);
   }
 
+  function quadsFromLightmapMesh(mesh) {
+    var out = [];
+    if (!mesh || !mesh.vertices || !mesh.vertices.length) return out;
+    var S = LIGHTMAP_SIZE;
+    var sv = mesh.vertices;
+    var nv = (sv.length / 8) | 0;
+    var nq = (nv / 4) | 0;
+    for (var qi = 0; qi < nq; qi++) {
+      var v = new Array(4);
+      var minU = 1e9, maxU = -1e9, minV = 1e9, maxV = -1e9;
+      for (var k = 0; k < 4; k++) {
+        var o = (qi * 4 + k) * 8;
+        var vert = [sv[o], sv[o + 1], sv[o + 2], sv[o + 3], sv[o + 4], sv[o + 5], sv[o + 6], sv[o + 7]];
+        v[k] = vert;
+        if (vert[6] < minU) minU = vert[6];
+        if (vert[6] > maxU) maxU = vert[6];
+        if (vert[7] < minV) minV = vert[7];
+        if (vert[7] > maxV) maxV = vert[7];
+      }
+      var rx0 = Math.max(0, Math.min(S - 1, Math.floor(minU * S)));
+      var ry0 = Math.max(0, Math.min(S - 1, Math.floor(minV * S)));
+      var rx1 = Math.max(rx0 + 1, Math.min(S, Math.ceil(maxU * S)));
+      var ry1 = Math.max(ry0 + 1, Math.min(S, Math.ceil(maxV * S)));
+      out.push({ v: v, rect: [rx0, ry0, rx1 - rx0, ry1 - ry0] });
+    }
+    return out;
+  }
+
+  function bakeSingleLightDelta(quads, polys, light, sign, texels) {
+    if (!light || light.range <= 0) return;
+    var S = LIGHTMAP_SIZE;
+    var lx = light.pos[0], ly = light.pos[1], lz = light.pos[2];
+    var range = light.range;
+    var range2 = range * range;
+    var lr = light.color[0] * sign;
+    var lg = light.color[1] * sign;
+    var lb = light.color[2] * sign;
+    var numPolys = polys.length;
+
+    for (var qi = 0; qi < quads.length; qi++) {
+      var q = quads[qi];
+      var poly = polys[qi];
+      var pl = poly.plane;
+      var pd = planeDist(pl, lx, ly, lz);
+      if (pd < 0 || pd > range) continue;
+      var qMinX = Math.min(poly.p[0][0], poly.p[1][0], poly.p[2][0], poly.p[3][0]);
+      var qMaxX = Math.max(poly.p[0][0], poly.p[1][0], poly.p[2][0], poly.p[3][0]);
+      var qMinY = Math.min(poly.p[0][1], poly.p[1][1], poly.p[2][1], poly.p[3][1]);
+      var qMaxY = Math.max(poly.p[0][1], poly.p[1][1], poly.p[2][1], poly.p[3][1]);
+      var qMinZ = Math.min(poly.p[0][2], poly.p[1][2], poly.p[2][2], poly.p[3][2]);
+      var qMaxZ = Math.max(poly.p[0][2], poly.p[1][2], poly.p[2][2], poly.p[3][2]);
+      if (lx + range < qMinX || lx - range > qMaxX ||
+          ly + range < qMinY || ly - range > qMaxY ||
+          lz + range < qMinZ || lz - range > qMaxZ) continue;
+
+      var p0 = poly.p[0];
+      var u = v3Sub(poly.p[3], p0);
+      var v = v3Sub(poly.p[1], p0);
+      var w = q.rect[2], h = q.rect[3];
+      var rx0 = q.rect[0], ry0 = q.rect[1];
+      if (w <= 0 || h <= 0) continue;
+      var invW = 1.0 / w, invH = 1.0 / h;
+      var step = (w >= 8 && h >= 8) ? 2 : 1;
+
+      for (var j = 0; j < h; j += step) {
+        var fv = (j + (step > 1 && j + 1 < h ? 0.5 : 0)) * invH;
+        var bvx = p0[0] + v[0] * fv;
+        var bvy = p0[1] + v[1] * fv;
+        var bvz = p0[2] + v[2] * fv;
+        var maxJ = Math.min(h, j + step);
+
+        for (var i = 0; i < w; i += step) {
+          var fu = (i + (step > 1 && i + 1 < w ? 0.5 : 0)) * invW;
+          var px = bvx + u[0] * fu;
+          var py = bvy + u[1] * fu;
+          var pz = bvz + u[2] * fu;
+          var dx = px - lx, dy = py - ly, dz = pz - lz;
+          var d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 <= 1e-14 || d2 >= range2) continue;
+          var dist = Math.sqrt(d2);
+          var ndl = (dx * pl.nx + dy * pl.ny + dz * pl.nz) / dist;
+          if (!(ndl < 0)) continue;
+          ndl = Math.min(-ndl, 1.0);
+          var atten = (1.0 - dist / range) * ndl;
+          if (!(atten > 0)) continue;
+
+          var shadow = false;
+          for (var k = 0; k < numPolys; k++) {
+            if (k !== qi && polyHit(polys[k], lx, ly, lz, px, py, pz, dist)) {
+              shadow = true;
+              break;
+            }
+          }
+          if (shadow) continue;
+
+          var addR = lr * atten, addG = lg * atten, addB = lb * atten;
+          var maxI = Math.min(w, i + step);
+          for (var bj = j; bj < maxJ; bj++) {
+            var rowOff = (ry0 + bj) * S + rx0;
+            for (var bi = i; bi < maxI; bi++) {
+              var tIdx = (rowOff + bi) * 3;
+              texels[tIdx + 0] += addR;
+              texels[tIdx + 1] += addG;
+              texels[tIdx + 2] += addB;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  function applyLightmapDelta(quadsOrMesh, baseRgba, oldLights, newLights, oldAmbient, newAmbient) {
+    var S = LIGHTMAP_SIZE;
+    if (!baseRgba || baseRgba.length !== S * S * 4) return null;
+    var quads = Array.isArray(quadsOrMesh) ? quadsOrMesh : quadsFromLightmapMesh(quadsOrMesh);
+    var delta = new Float32Array(S * S * 3);
+    var hasLightChanges = (oldLights && oldLights.length) || (newLights && newLights.length);
+    if (hasLightChanges && quads.length) {
+      var polys = quads.map(makeBakePoly);
+      var i;
+      if (oldLights) {
+        for (i = 0; i < oldLights.length; i++) bakeSingleLightDelta(quads, polys, oldLights[i], -1.0, delta);
+      }
+      if (newLights) {
+        for (i = 0; i < newLights.length; i++) bakeSingleLightDelta(quads, polys, newLights[i], 1.0, delta);
+      }
+      // Match 3x3 box blur linearity on delta buffer inside each quad
+      for (var qi = 0; qi < quads.length; qi++) {
+        var q = quads[qi];
+        var x0 = q.rect[0], y0 = q.rect[1], w = q.rect[2], h = q.rect[3];
+        for (var y = y0 + 1; y < y0 + h - 1; y++) {
+          for (var x = x0 + 1; x < x0 + w - 1; x++) {
+            var s0 = 0, s1 = 0, s2 = 0;
+            for (var dy = -1; dy <= 1; dy++) {
+              var rb = (y + dy) * S;
+              for (var dx = -1; dx <= 1; dx++) {
+                var ti = (rb + x + dx) * 3;
+                s0 += delta[ti];
+                s1 += delta[ti + 1];
+                s2 += delta[ti + 2];
+              }
+            }
+            var dst = (y * S + x) * 3;
+            delta[dst] = s0 / 9.0;
+            delta[dst + 1] = s1 / 9.0;
+            delta[dst + 2] = s2 / 9.0;
+          }
+        }
+      }
+    }
+    var daR = ((newAmbient && newAmbient[0]) || 0) - ((oldAmbient && oldAmbient[0]) || 0);
+    var daG = ((newAmbient && newAmbient[1]) || 0) - ((oldAmbient && oldAmbient[1]) || 0);
+    var daB = ((newAmbient && newAmbient[2]) || 0) - ((oldAmbient && oldAmbient[2]) || 0);
+    var out = new Uint8Array(S * S * 4);
+    for (var p = 0; p < S * S; p++) {
+      var o = p * 4, d = p * 3;
+      var r = baseRgba[o] + (delta[d] + daR) * 255.0;
+      var g = baseRgba[o + 1] + (delta[d + 1] + daG) * 255.0;
+      var b = baseRgba[o + 2] + (delta[d + 2] + daB) * 255.0;
+      out[o] = r <= 255 ? (r < 0 ? 0 : (r | 0)) : 255;
+      out[o + 1] = g <= 255 ? (g < 0 ? 0 : (g | 0)) : 255;
+      out[o + 2] = b <= 255 ? (b < 0 ? 0 : (b | 0)) : 255;
+      out[o + 3] = 255;
+    }
+    return out;
+  }
+
+  function bakeLightmapPreview(quadsOrMesh, lights, ambient) {
+    var quads = Array.isArray(quadsOrMesh) ? quadsOrMesh : quadsFromLightmapMesh(quadsOrMesh);
+    var S = LIGHTMAP_SIZE;
+    var texels = initBakeTexels(ambient);
+    if (!quads.length || !lights || !lights.length) {
+      return finalizeLightmapTexels(quads, texels);
+    }
+    var polys = quads.map(makeBakePoly);
+    for (var qi = 0; qi < quads.length; qi++) {
+      var q = quads[qi];
+      var poly = polys[qi];
+      var p0 = poly.p[0];
+      var u = v3Sub(poly.p[3], p0);
+      var v = v3Sub(poly.p[1], p0);
+      var w = q.rect[2], h = q.rect[3];
+      var rx0 = q.rect[0], ry0 = q.rect[1];
+      var pl = poly.plane;
+      if (w <= 0 || h <= 0) continue;
+      var invW = 1.0 / w, invH = 1.0 / h;
+      var step = (lights.length > 40 && w >= 16 && h >= 16) ? 3 : ((w >= 6 && h >= 6) ? 2 : 1);
+
+      // Bounding sphere / box quick reject for lights
+      var qMinX = Math.min(poly.p[0][0], poly.p[1][0], poly.p[2][0], poly.p[3][0]);
+      var qMaxX = Math.max(poly.p[0][0], poly.p[1][0], poly.p[2][0], poly.p[3][0]);
+      var qMinY = Math.min(poly.p[0][1], poly.p[1][1], poly.p[2][1], poly.p[3][1]);
+      var qMaxY = Math.max(poly.p[0][1], poly.p[1][1], poly.p[2][1], poly.p[3][1]);
+      var qMinZ = Math.min(poly.p[0][2], poly.p[1][2], poly.p[2][2], poly.p[3][2]);
+      var qMaxZ = Math.max(poly.p[0][2], poly.p[1][2], poly.p[2][2], poly.p[3][2]);
+
+      for (var li = 0; li < lights.length; li++) {
+        var light = lights[li];
+        var range = light.range;
+        if (range <= 0) continue;
+        var lx = light.pos[0], ly = light.pos[1], lz = light.pos[2];
+        if (lx + range < qMinX || lx - range > qMaxX ||
+            ly + range < qMinY || ly - range > qMaxY ||
+            lz + range < qMinZ || lz - range > qMaxZ) continue;
+        var pd = planeDist(pl, lx, ly, lz);
+        if (pd < -0.02 || pd > range) continue;
+        var lr = light.color[0], lg = light.color[1], lb = light.color[2];
+
+        for (var j = 0; j < h; j += step) {
+          var fv = (j + (step > 1 && j + 1 < h ? 0.5 : 0)) * invH;
+          var bvx = p0[0] + v[0] * fv;
+          var bvy = p0[1] + v[1] * fv;
+          var bvz = p0[2] + v[2] * fv;
+          var maxJ = Math.min(h, j + step);
+
+          for (var i = 0; i < w; i += step) {
+            var fu = (i + (step > 1 && i + 1 < w ? 0.5 : 0)) * invW;
+            var px = bvx + u[0] * fu;
+            var py = bvy + u[1] * fu;
+            var pz = bvz + u[2] * fu;
+            var dx = px - lx, dy = py - ly, dz = pz - lz;
+            var d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 <= 1e-14 || d2 >= range * range) continue;
+            var dist = Math.sqrt(d2);
+            var ndl = (dx * pl.nx + dy * pl.ny + dz * pl.nz) / dist;
+            if (!(ndl < 0)) continue;
+            ndl = Math.min(-ndl, 1.0);
+            var atten = (1.0 - dist / range) * ndl;
+            if (!(atten > 0)) continue;
+            var addR = lr * atten, addG = lg * atten, addB = lb * atten;
+            var maxI = Math.min(w, i + step);
+            for (var bj = j; bj < maxJ; bj++) {
+              var rowOff = (ry0 + bj) * S + rx0;
+              for (var bi = i; bi < maxI; bi++) {
+                var tIdx = (rowOff + bi) * 3;
+                texels[tIdx + 0] += addR;
+                texels[tIdx + 1] += addG;
+                texels[tIdx + 2] += addB;
+              }
+            }
+          }
+        }
+      }
+    }
+    return finalizeLightmapTexels(quads, texels);
+  }
+
   function bakeLightmapAsync(quads, lights, ambient, onProgress, isCancelled) {
     return new Promise(function (resolve) {
       var texels = initBakeTexels(ambient);
@@ -1824,9 +2071,10 @@
           for (col = 0; col < RoomGrid.kCols; col++) {
             var ch = cellAt(col, row);
             if (ch !== "|" && ch !== "t") continue;
-            var bottom = cellAt(col, row + 1) === "W" && !!baseMdl;
+            var isTop = row > 0 && cellAt(col, row - 1) === "W" && !!baseMdl;
+            var isBot = !isTop && row + 1 < RoomGrid.kRows && cellAt(col, row + 1) === "W" && !!baseMdl;
             var pid = Math.max(0, pipeCl.map[row * RoomGrid.kCols + col]);
-            pushMesh(bottom ? baseMdl : model, tex, RoomGrid.colToX(col) + 0.05, RoomGrid.rowToY(row) - 0.05, 0.05, bottom ? PI : 0, i, false, pid);
+            pushMesh((isTop || isBot) ? baseMdl : model, tex, RoomGrid.colToX(col) + 0.05, RoomGrid.rowToY(row) - 0.05, 0.05, isTop ? PI : 0, i, false, pid);
           }
         }
       } else if (c.kind === "door") {
@@ -1880,14 +2128,41 @@
           var fcn = Math.min(4, fireCol.values.length);
           for (var fci = 0; fci < fcn; fci++) tint[fci] = LS.toFloat(fireCol.values[fci], tint[fci]);
         }
+        var partSize = Math.max(0.08, n.num("part_size", 0.2));
+        var partSpeed = Math.max(0.04, n.num("part_speed", 0.2));
+        var maxParts = Math.max(3, Math.round(n.num("max_parts", 7)));
+        var disperse = Math.max(0, n.num("disperse", 0.025));
+        var tAnim = time >= 0 ? time : 0.45;
         for (col = 0; col < RoomGrid.kCols; col++) {
           for (row = 0; row < RoomGrid.kRows; row++) {
             if (cellAt(col, row) !== "F" || cellAt(col, row - 1) === "F") continue;
             run = 0;
             while (cellAt(col, row + run) === "F") run++;
             var top = RoomGrid.rowToY(row), bot = RoomGrid.rowToY(row + run);
+            var spanH = Math.max(0.08, top - bot);
             var fCid = Math.max(0, fireCl.map[row * RoomGrid.kCols + col]);
-            pushQuad(tex, RoomGrid.colToX(col) + 0.05, (top + bot) * 0.5, 0.15, 0.05, (top - bot) * 0.5, 1.0, run * 0.5, i, tint.slice(), fCid);
+            var baseX = RoomGrid.colToX(col) + 0.05;
+            var count = Math.max(4, Math.min(16, Math.round(maxParts * Math.max(0.8, run * 0.55))));
+            var baseHalf = Math.max(0.042, Math.min(0.115, partSize * 0.44));
+            for (var p = 0; p < count; p++) {
+              var hash = ((col * 73 + row * 31 + p * 101) & 255) / 256.0;
+              var life = (p / count + hash * (0.45 / count) + (tAnim * partSpeed) / spanH) % 1.0;
+              var env = Math.sin(life * PI);
+              var py = bot + life * spanH;
+              var sway = Math.sin(life * PI * 2.4 + hash * PI * 6.0) * Math.min(0.032, disperse * (0.4 + life * 0.9));
+              var hw = baseHalf * (1.08 - 0.46 * life);
+              var hh = baseHalf * (1.18 - 0.35 * life);
+              var pz = 0.14 + ((p % 3) - 1) * 0.01;
+              var bright = (0.32 + 0.68 * env) * 0.72;
+              var pTint = [
+                tint[0],
+                tint[1] * (0.95 - 0.14 * life),
+                tint[2] * (0.80 - 0.28 * life),
+                tint[3] * bright
+              ];
+              pushQuad(tex, baseX + sway, py, pz, hw, hh, 1.0, 1.0, i, pTint, fCid);
+              quads[quads.length - 1].blend = "add_alpha";
+            }
           }
         }
       } else if (c.kind === "lift") {
@@ -1898,7 +2173,7 @@
           for (k = 0; k < len; k++) {
             var isTop = k === 0, isBot = k === len - 1;
             var rm = (isTop || isBot) && railClose ? railClose : rail;
-            if (c.horz) pushMesh(rm, railTex, RoomGrid.colToX(c.col + k) + 0.05, RoomGrid.rowToY(c.row) - 0.05, 0.15, isTop ? PI * 1.5 : PI * 0.5, i, false);
+            if (c.horz) pushMesh(rm, railTex, RoomGrid.colToX(c.col + k) + 0.05, RoomGrid.rowToY(c.row) - 0.05, 0.15, isTop ? PI * 0.5 : PI * 1.5, i, false);
             else pushMesh(rm, railTex, RoomGrid.colToX(c.col) + 0.05, RoomGrid.rowToY(c.row + k) - 0.05, 0.15, isTop ? PI : 0, i, false);
           }
         }
@@ -2191,6 +2466,9 @@
     importFromRoom: importFromRoom,
     packQuads: packQuads,
     buildLightmapMesh: buildLightmapMesh,
+    quadsFromLightmapMesh: quadsFromLightmapMesh,
+    applyLightmapDelta: applyLightmapDelta,
+    bakeLightmapPreview: bakeLightmapPreview,
     bakeLightmapSync: bakeLightmapSync,
     bakeLightmapAsync: bakeLightmapAsync,
     buildRoomShell: buildRoomShell,

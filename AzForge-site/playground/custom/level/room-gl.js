@@ -213,6 +213,8 @@
     var decorStatics = null;
     var decorLights = null;
     var shellEdit = null;
+    var liveShell = null;
+    var liveLightmap = null;
     var floorTexRel = "";
     var wallTexRel = "";
     var isDark = false;
@@ -220,6 +222,7 @@
     var queue = [];
 
     var layers = { shell: true, lightmap: true, statics: true };
+    var layerDim = { shell: 1.0, statics: 1.0, ctrls: 1.0, entities: 1.0 };
     var viewProj = RMat4.identity();
     var viewProjInv = RMat4.identity();
     var cssW = 1, cssH = 1;
@@ -286,6 +289,11 @@
       return e.dataUrl;
     }
 
+    function getTextureCanvas(rel) {
+      var e = requestTexture(rel);
+      return (e && e.status === "ok" && e.canvas) ? e.canvas : null;
+    }
+
     function getModel(rel) {
       var key = normRel(rel).toLowerCase();
       if (!key) return null;
@@ -309,7 +317,11 @@
     }
 
     function setRoom(room, floorTex, wallTex, dark) {
-      if (room !== roomRef) lightmapDirty = true;
+      if (room !== roomRef) {
+        liveShell = null;
+        liveLightmap = null;
+        lightmapDirty = true;
+      }
       roomRef = room || null;
       floorTexRel = floorTex || "";
       wallTexRel = wallTex || "";
@@ -327,6 +339,22 @@
 
     function setShellEdit(edit) {
       shellEdit = edit || null;
+    }
+
+    function setLiveShell(shell) {
+      liveShell = shell || null;
+    }
+
+    function setLiveLightmap(rgba) {
+      liveLightmap = rgba || null;
+      lightmapDirty = true;
+    }
+
+    function setLayerDim(dim) {
+      layerDim.shell = (dim && dim.shell != null) ? dim.shell : 1.0;
+      layerDim.statics = (dim && dim.statics != null) ? dim.statics : 1.0;
+      layerDim.ctrls = (dim && dim.ctrls != null) ? dim.ctrls : 1.0;
+      layerDim.entities = (dim && dim.entities != null) ? dim.entities : 1.0;
     }
 
     function staticTint(x, y, z) {
@@ -350,7 +378,7 @@
       return out;
     }
 
-    function queueModel(model, textureRel, world, tint, blend) {
+    function queueModel(model, textureRel, world, tint, blend, cat) {
       if (!model || !model.ok) return;
       var tex = getTexture(textureRel);
       if (!tex && textureRel) return;
@@ -360,11 +388,12 @@
         tex: tex || whiteTex,
         world: world,
         tint: tint || [1, 1, 1, 1],
-        blend: blend || "solid"
+        blend: blend || "solid",
+        cat: cat || "entities"
       });
     }
 
-    function queueRaw(vertices, indices, textureRel, world, tint, blend) {
+    function queueRaw(vertices, indices, textureRel, world, tint, blend, cat) {
       if (!vertices || !indices || !vertices.length || !indices.length) return;
       var tex = getTexture(textureRel);
       if (!tex && textureRel) return;
@@ -374,7 +403,8 @@
         tex: tex || whiteTex,
         world: world || RMat4.identity(),
         tint: tint || [1, 1, 1, 1],
-        blend: blend || "solid"
+        blend: blend || "solid",
+        cat: cat || "entities"
       });
     }
 
@@ -384,11 +414,11 @@
         var m = scene.meshes[i];
         var tint = staticTint(m.x, m.y, m.z);
         if (m.translucent) tint[3] = 0.5;
-        queueModel(getModel(m.model), m.texture, m.world, tint, m.translucent ? "alpha" : "solid");
+        queueModel(getModel(m.model), m.texture, m.world, tint, m.translucent ? "alpha" : "solid", "ctrls");
       }
       for (var j = 0; j < scene.quads.length; j++) {
         var q = scene.quads[j];
-        queueRaw(q.vertices, QUAD_INDICES, q.texture, RMat4.identity(), q.tint, q.blend);
+        queueRaw(q.vertices, QUAD_INDICES, q.texture, RMat4.identity(), q.tint, q.blend, "ctrls");
       }
     }
 
@@ -403,6 +433,8 @@
           gl.blendFuncSeparate(gl.DST_COLOR, gl.SRC_COLOR, gl.ZERO, gl.ONE);
         } else if (mode === "add") {
           gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ZERO, gl.ONE);
+        } else if (mode === "add_alpha") {
+          gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ZERO, gl.ONE);
         } else if (mode === "mul") {
           gl.blendFuncSeparate(gl.DST_COLOR, gl.ZERO, gl.ZERO, gl.ONE);
         } else {
@@ -443,11 +475,14 @@
         lightmapTex = null;
       }
       var S = RC.LIGHTMAP_SIZE;
-      if (roomRef && roomRef.lightmap && roomRef.lightmap.length === S * S * 4) {
+      var srcLm = (liveLightmap && liveLightmap.length === S * S * 4)
+        ? liveLightmap
+        : (roomRef && roomRef.lightmap && roomRef.lightmap.length === S * S * 4 ? roomRef.lightmap : null);
+      if (srcLm) {
         lightmapTex = gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D, lightmapTex);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, S, S, 0, gl.RGBA, gl.UNSIGNED_BYTE, roomRef.lightmap);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, S, S, 0, gl.RGBA, gl.UNSIGNED_BYTE, srcLm);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -491,9 +526,13 @@
       gl.useProgram(prog);
 
       var white = [1, 1, 1, 1];
+      var shDim = layerDim.shell;
+      var shTint = shDim < 0.999 ? [shDim, shDim, shDim, 1] : white;
       if (roomRef && layers.shell) {
-        var lmMesh = shellEdit ? shellEdit.lightmapMesh : roomRef.lightmapMesh;
-        var geom = shellEdit ? shellEdit.geometry : roomRef.geometry;
+        var lmMesh = liveShell ? liveShell.lightmapMesh : (shellEdit ? shellEdit.lightmapMesh : roomRef.lightmapMesh);
+        var geom = liveShell ? liveShell.geometry : (shellEdit ? shellEdit.geometry : roomRef.geometry);
+        var bwMesh = liveShell ? liveShell.backWall : roomRef.backWall;
+        var hasBw = liveShell ? liveShell.hasBackWall : roomRef.hasBackWall;
         var lit = !!(layers.lightmap && lightmapTex && !RC.isMeshEmpty(lmMesh));
         if (lit) {
           drawCall({ vertices: lmMesh.vertices, indices: lmMesh.indices, tex: lightmapTex, world: null, tint: white, blend: "solid" });
@@ -502,16 +541,17 @@
         var fTex = getTexture(floorTexRel) || whiteTex;
         var wTex = getTexture(wallTexRel) || whiteTex;
         if (!RC.isMeshEmpty(geom)) {
-          drawCall({ vertices: geom.vertices, indices: geom.indices, tex: fTex, world: null, tint: white, blend: over });
+          drawCall({ vertices: geom.vertices, indices: geom.indices, tex: fTex, world: null, tint: shTint, blend: over });
         }
-        if (roomRef.hasBackWall && !RC.isMeshEmpty(roomRef.backWall)) {
-          drawCall({ vertices: roomRef.backWall.vertices, indices: roomRef.backWall.indices, tex: wTex, world: null, tint: white, blend: over });
+        if (hasBw && !RC.isMeshEmpty(bwMesh)) {
+          drawCall({ vertices: bwMesh.vertices, indices: bwMesh.indices, tex: wTex, world: null, tint: shTint, blend: over });
         }
-        if (shellEdit && !RC.isMeshEmpty(shellEdit.added)) {
-          drawCall({ vertices: shellEdit.added.vertices, indices: shellEdit.added.indices, tex: fTex, world: null, tint: white, blend: "solid" });
+        if (!liveShell && shellEdit && !RC.isMeshEmpty(shellEdit.added)) {
+          drawCall({ vertices: shellEdit.added.vertices, indices: shellEdit.added.indices, tex: fTex, world: null, tint: shTint, blend: "solid" });
         }
       }
 
+      var stDim = layerDim.statics;
       var statics = decorStatics || (roomRef ? roomRef.statics : null);
       if (statics && layers.statics) {
         for (var pass = 0; pass < 3; pass++) {
@@ -523,7 +563,10 @@
             if (!mdl || !mdl.ok) continue;
             var sTex = getTexture(s.texture);
             if (!sTex && s.texture) continue;
-            var sTint = pass === 0 ? staticTint(s.matrix[12], s.matrix[13], s.matrix[14]) : white;
+            var sTint = pass === 0 ? staticTint(s.matrix[12], s.matrix[13], s.matrix[14]) : [1, 1, 1, 1];
+            if (stDim < 0.999 && pass !== 2) {
+              sTint = [sTint[0] * stDim, sTint[1] * stDim, sTint[2] * stDim, sTint[3]];
+            }
             drawCall({
               vertices: mdl.vertices,
               indices: mdl.indices,
@@ -537,11 +580,24 @@
       }
 
       // Draw opaque queued items first, then translucent/additive
+      var applyQueueDim = function (item) {
+        var d = item.cat === "ctrls" ? layerDim.ctrls : layerDim.entities;
+        if (d >= 0.999) return item;
+        var t = item.tint || white;
+        return {
+          vertices: item.vertices,
+          indices: item.indices,
+          tex: item.tex,
+          world: item.world,
+          tint: [t[0] * d, t[1] * d, t[2] * d, t[3]],
+          blend: item.blend
+        };
+      };
       for (var q0 = 0; q0 < queue.length; q0++) {
-        if (queue[q0].blend === "solid") drawCall(queue[q0]);
+        if (queue[q0].blend === "solid") drawCall(applyQueueDim(queue[q0]));
       }
       for (var q1 = 0; q1 < queue.length; q1++) {
-        if (queue[q1].blend !== "solid") drawCall(queue[q1]);
+        if (queue[q1].blend !== "solid") drawCall(applyQueueDim(queue[q1]));
       }
       queue.length = 0;
       gl.depthMask(true);
@@ -626,8 +682,12 @@
       invalidateRoom: invalidateRoom,
       setDecor: setDecor,
       setShellEdit: setShellEdit,
+      setLiveShell: setLiveShell,
+      setLiveLightmap: setLiveLightmap,
+      setLayerDim: setLayerDim,
       getTexture: getTexture,
       getTextureUrl: getTextureUrl,
+      getTextureCanvas: getTextureCanvas,
       getModel: getModel,
       clearAssetCache: clearAssetCache,
       staticTint: staticTint,

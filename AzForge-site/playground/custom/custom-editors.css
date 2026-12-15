@@ -4279,12 +4279,30 @@ body[data-theme="light"] .azfv-ptab.is-active {
 
 /* Director Timeline Dock */
 .azle-timeline {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 186px;
   flex-shrink: 0;
   border-top: 1px solid rgba(148, 163, 184, 0.16);
   background: rgba(12, 14, 22, 0.94);
+}
+
+.azle-layer-dim {
+  margin-top: 4px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.azle-light-swatch {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 6px;
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  vertical-align: middle;
 }
 
 .azle-dir-bar {

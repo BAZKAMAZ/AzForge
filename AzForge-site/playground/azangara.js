@@ -3301,7 +3301,7 @@ var stringToUTF8Array = (str, heap, outIdx, maxBytesToWrite) => {
   
       // Only cache full string reads (when maxBytesToRead is omitted).
       // We use `== null` here since its shorter than `=== undefined`
-      var useCache = maxBytesToRead == null && ptr >= 134217728 && ptr < 134694980;
+      var useCache = maxBytesToRead == null && ptr >= 134217728 && ptr < 134695012;
       if (useCache) {
         var rtn = UTF8ToString_cache[ptr];
         if (rtn != null) {
@@ -16711,7 +16711,7 @@ var stringToUTF8Array = (str, heap, outIdx, maxBytesToWrite) => {
   };
   var AsciiToString = (ptr) => {
       var origPtr = ptr;
-      var useCache = ptr >= 134217728 && ptr < 134694980;
+      var useCache = ptr >= 134217728 && ptr < 134695012;
       if (useCache) {
         var rtn = AsciiToString_cache[origPtr];
         if (rtn != null) {
@@ -27246,36 +27246,36 @@ if (Module['dynamicLibraries']) dynamicLibraries = Module['dynamicLibraries'];
 // end include: postlibrary.js
 
 var ASM_CONSTS = {
-  134720936: ($0, $1) => { console.error("[Recomp] Guest _CxxThrowException at 0x" + ($0 >>> 0).toString(16) + ":", UTF8ToString($1)); },  
- 134721048: ($0, $1, $2) => { if (!window._azAudioStats) { var st = {}; st.oggOpened = 0; st.oggFailed = 0; st.oggBytes = 0; st.alPlay = 0; window._azAudioStats = st; } window._azAudioStats.oggFailed++; console.warn("[Recomp] ov_open_callbacks failed ds=0x" + ($0 >>> 0).toString(16) + " len=" + $1 + " err=" + $2); },  
- 134721338: () => { if (!window._azAudioStats) { var st = {}; st.oggOpened = 0; st.oggFailed = 0; st.oggBytes = 0; st.alPlay = 0; window._azAudioStats = st; } window._azAudioStats.oggOpened++; },  
- 134721515: ($0) => { if (!window._azAudioStats) { var st = {}; st.oggOpened = 0; st.oggFailed = 0; st.oggBytes = 0; st.alPlay = 0; window._azAudioStats = st; } window._azAudioStats.oggBytes += $0; },  
- 134721695: ($0, $1) => { console.warn("[Recomp] Unhandled external call target: 0x" + ($0 >>> 0).toString(16) + " from 0x" + ($1 >>> 0).toString(16)); },  
- 134721825: ($0, $1) => { if (window.onAzForgeLog) { window.onAzForgeLog(UTF8ToString($0), UTF8ToString($1)); } },  
- 134721915: ($0) => { var lbl = UTF8ToString($0); console.warn("[D3D8] WebGL 2.0 initialized using " + lbl); if (window.AzOnWebGlWarning) window.AzOnWebGlWarning("WebGL 2.0 context created with " + lbl); },  
- 134722101: () => { console.error("[D3D8] Failed to create WebGL 2.0 context on #canvas after fallback attempts."); if (window.AzOnWebGlError) window.AzOnWebGlError("emscripten_webgl_create_context failed (tried default, no-antialias, no-stencil)"); },  
- 134722335: ($0) => { var detail = UTF8ToString($0); console.error("[D3D8] Shader link error:", detail); if (window.AzOnWebGlError) window.AzOnWebGlError("Shader link error: " + detail); },  
- 134722504: ($0, $1) => { if (window.AzOnViewportResize) window.AzOnViewportResize($0, $1); },  
- 134722574: ($0) => { console.error("[D3D8] Shader compile error:", UTF8ToString($0)); },  
- 134722643: () => { return window.AzAutoPlayLauncher ? 1 : 0; },  
- 134722689: () => { if (!window._azDlgCmdQueue || !window._azDlgCmdQueue.length) return -1; var item = window._azDlgCmdQueue.shift(); window._azLastDlgExtra = item.extra | 0; return ((item.notify & 0x7FFF) << 16) | (item.id & 0xFFFF); },  
- 134722908: () => { return window._azLastDlgExtra | 0; },  
- 134722947: () => { window._azResumeAudio = function () { if (typeof AL === "undefined" || !AL.contexts) return null; var states = []; var playing = 0; AL.contexts.forEach(function (ctx) { if (ctx && ctx.audioCtx) { if (ctx.audioCtx.state === "suspended") { ctx.audioCtx.resume().catch(function () {}); } states.push(ctx.audioCtx.state); if (ctx.sources) { ctx.sources.forEach(function (src) { if (src && src.state === 0x1012) playing++; }); } } }); var out = {}; out.states = states; out.playing = playing; return out; }; },  
- 134723454: () => { if (!window._azAudioStats) { var st = {}; st.oggOpened = 0; st.oggFailed = 0; st.oggBytes = 0; st.alPlay = 0; window._azAudioStats = st; } window._azAudioStats.alPlay++; if (typeof AL !== "undefined" && AL.currentCtx && AL.currentCtx.audioCtx && AL.currentCtx.audioCtx.state === "suspended") { AL.currentCtx.audioCtx.resume().catch(function () {}); } },  
- 134723809: ($0) => { console.info("[ShellExecuteA]", UTF8ToString($0)); },  
- 134723864: ($0, $1) => { console.warn("[MessageBoxA]", UTF8ToString($0), ":", UTF8ToString($1)); },  
- 134723940: ($0, $1) => { console.warn("[Win32] Unhandled IAT call:", UTF8ToString($0), UTF8ToString($1)); },  
- 134724025: () => { if (window._azResumeAudio) window._azResumeAudio(); },  
- 134724081: ($0) => { if (window.AzOnWin32Dialog) { window.AzOnWin32Dialog(UTF8ToString($0)); } },  
- 134724159: ($0) => { if (window.AzOnCursorVisible) { window.AzOnCursorVisible($0 !== 0); } },  
- 134724233: ($0) => { if (window.AzOnSceneChanged) window.AzOnSceneChanged(UTF8ToString($0)); if (window.onAzForgeMenuLoaded) window.onAzForgeMenuLoaded(UTF8ToString($0)); },  
- 134724387: ($0) => { if (window.AzOnSceneChanged) window.AzOnSceneChanged(UTF8ToString($0)); },  
- 134724463: () => { console.error("[Recomp] Failed to load /__recomp__/game_exe_image.bin from MEMFS!"); },  
- 134724552: () => { if (window.onAzForgeGameQuit) window.onAzForgeGameQuit(); },  
- 134724614: () => { if (window.onAzForgeGameQuit) window.onAzForgeGameQuit(); },  
- 134724676: ($0, $1) => { if (window.onAzForgeLog) { window.onAzForgeLog(UTF8ToString($1), UTF8ToString($0)); } },  
- 134724766: ($0) => { if (!$0) { AL.alcErr = 0xA004 ; return 1; } },  
- 134724814: ($0) => { if (!AL.currentCtx) { err("alGetProcAddress() called without a valid context"); return 1; } if (!$0) { AL.currentCtx.err = 0xA003 ; return 1; } }
+  134720968: ($0, $1) => { console.error("[Recomp] Guest _CxxThrowException at 0x" + ($0 >>> 0).toString(16) + ":", UTF8ToString($1)); },  
+ 134721080: ($0, $1, $2) => { if (!window._azAudioStats) { var st = {}; st.oggOpened = 0; st.oggFailed = 0; st.oggBytes = 0; st.alPlay = 0; window._azAudioStats = st; } window._azAudioStats.oggFailed++; console.warn("[Recomp] ov_open_callbacks failed ds=0x" + ($0 >>> 0).toString(16) + " len=" + $1 + " err=" + $2); },  
+ 134721370: () => { if (!window._azAudioStats) { var st = {}; st.oggOpened = 0; st.oggFailed = 0; st.oggBytes = 0; st.alPlay = 0; window._azAudioStats = st; } window._azAudioStats.oggOpened++; },  
+ 134721547: ($0) => { if (!window._azAudioStats) { var st = {}; st.oggOpened = 0; st.oggFailed = 0; st.oggBytes = 0; st.alPlay = 0; window._azAudioStats = st; } window._azAudioStats.oggBytes += $0; },  
+ 134721727: ($0, $1) => { console.warn("[Recomp] Unhandled external call target: 0x" + ($0 >>> 0).toString(16) + " from 0x" + ($1 >>> 0).toString(16)); },  
+ 134721857: ($0, $1) => { if (window.onAzForgeLog) { window.onAzForgeLog(UTF8ToString($0), UTF8ToString($1)); } },  
+ 134721947: ($0) => { var lbl = UTF8ToString($0); console.warn("[D3D8] WebGL 2.0 initialized using " + lbl); if (window.AzOnWebGlWarning) window.AzOnWebGlWarning("WebGL 2.0 context created with " + lbl); },  
+ 134722133: () => { console.error("[D3D8] Failed to create WebGL 2.0 context on #canvas after fallback attempts."); if (window.AzOnWebGlError) window.AzOnWebGlError("emscripten_webgl_create_context failed (tried default, no-antialias, no-stencil)"); },  
+ 134722367: ($0) => { var detail = UTF8ToString($0); console.error("[D3D8] Shader link error:", detail); if (window.AzOnWebGlError) window.AzOnWebGlError("Shader link error: " + detail); },  
+ 134722536: ($0, $1) => { if (window.AzOnViewportResize) window.AzOnViewportResize($0, $1); },  
+ 134722606: ($0) => { console.error("[D3D8] Shader compile error:", UTF8ToString($0)); },  
+ 134722675: () => { return window.AzAutoPlayLauncher ? 1 : 0; },  
+ 134722721: () => { if (!window._azDlgCmdQueue || !window._azDlgCmdQueue.length) return -1; var item = window._azDlgCmdQueue.shift(); window._azLastDlgExtra = item.extra | 0; return ((item.notify & 0x7FFF) << 16) | (item.id & 0xFFFF); },  
+ 134722940: () => { return window._azLastDlgExtra | 0; },  
+ 134722979: () => { window._azResumeAudio = function () { if (typeof AL === "undefined" || !AL.contexts) return null; var states = []; var playing = 0; AL.contexts.forEach(function (ctx) { if (ctx && ctx.audioCtx) { if (ctx.audioCtx.state === "suspended") { ctx.audioCtx.resume().catch(function () {}); } states.push(ctx.audioCtx.state); if (ctx.sources) { ctx.sources.forEach(function (src) { if (src && src.state === 0x1012) playing++; }); } } }); var out = {}; out.states = states; out.playing = playing; return out; }; },  
+ 134723486: () => { if (!window._azAudioStats) { var st = {}; st.oggOpened = 0; st.oggFailed = 0; st.oggBytes = 0; st.alPlay = 0; window._azAudioStats = st; } window._azAudioStats.alPlay++; if (typeof AL !== "undefined" && AL.currentCtx && AL.currentCtx.audioCtx && AL.currentCtx.audioCtx.state === "suspended") { AL.currentCtx.audioCtx.resume().catch(function () {}); } },  
+ 134723841: ($0) => { console.info("[ShellExecuteA]", UTF8ToString($0)); },  
+ 134723896: ($0, $1) => { console.warn("[MessageBoxA]", UTF8ToString($0), ":", UTF8ToString($1)); },  
+ 134723972: ($0, $1) => { console.warn("[Win32] Unhandled IAT call:", UTF8ToString($0), UTF8ToString($1)); },  
+ 134724057: () => { if (window._azResumeAudio) window._azResumeAudio(); },  
+ 134724113: ($0) => { if (window.AzOnWin32Dialog) { window.AzOnWin32Dialog(UTF8ToString($0)); } },  
+ 134724191: ($0) => { if (window.AzOnCursorVisible) { window.AzOnCursorVisible($0 !== 0); } },  
+ 134724265: ($0) => { if (window.AzOnSceneChanged) window.AzOnSceneChanged(UTF8ToString($0)); if (window.onAzForgeMenuLoaded) window.onAzForgeMenuLoaded(UTF8ToString($0)); },  
+ 134724419: ($0) => { if (window.AzOnSceneChanged) window.AzOnSceneChanged(UTF8ToString($0)); },  
+ 134724495: () => { console.error("[Recomp] Failed to load /__recomp__/game_exe_image.bin from MEMFS!"); },  
+ 134724584: () => { if (window.onAzForgeGameQuit) window.onAzForgeGameQuit(); },  
+ 134724646: () => { if (window.onAzForgeGameQuit) window.onAzForgeGameQuit(); },  
+ 134724708: ($0, $1) => { if (window.onAzForgeLog) { window.onAzForgeLog(UTF8ToString($1), UTF8ToString($0)); } },  
+ 134724798: ($0) => { if (!$0) { AL.alcErr = 0xA004 ; return 1; } },  
+ 134724846: ($0) => { if (!AL.currentCtx) { err("alGetProcAddress() called without a valid context"); return 1; } if (!$0) { AL.currentCtx.err = 0xA003 ; return 1; } }
 };
 function js_gdi_measure(facePtr,px,weight,italic,txtPtr,len,outWPtr,outHPtr,outAscPtr) { if (typeof document === "undefined") return 0; var g = window._azGdiFont || (window._azGdiFont = {}); if (!g.ctx) { var c = document.createElement("canvas"); c.width = 128; c.height = 64; g.canvas = c; g.ctx = c.getContext("2d", { willReadFrequently: true }); if (!g.ctx) return 0; g.decodeAnsi = function (ptr, n) { if (!ptr || n <= 0) return ""; var u8 = HEAPU8.subarray(ptr, ptr + n); var hasHi = false; for (var i = 0; i < n; i++) { if (u8[i] >= 0x80) { hasHi = true; break; } } if (!hasHi) { var s = ""; for (var k = 0; k < n; k++) s += String.fromCharCode(u8[k]); return s; } try { if (!g.utf8) g.utf8 = new TextDecoder("utf-8", { fatal: true }); return g.utf8.decode(u8); } catch (_) {} try { if (!g.cp1251) g.cp1251 = new TextDecoder("windows-1251"); return g.cp1251.decode(u8); } catch (_) {} var s2 = ""; for (var j = 0; j < n; j++) s2 += String.fromCharCode(u8[j]); return s2; }; g.makeCssFont = function (fp, sizePx, wt, it) { var raw = fp ? UTF8ToString(fp) : ""; var clean = raw.replace(/[^A-Za-z0-9 _-]/g, "").trim(); var low = clean.toLowerCase(); var fb = '"Trebuchet MS", "Segoe UI", Arial, sans-serif'; if (/mono|consolas|courier|fixed|terminal|lucida console/.test(low)) fb = "monospace"; else if (/times|georgia|serif|cambria|garamond|palatino/.test(low)) fb = "serif"; var sz = Math.max(4, Math.min(256, sizePx || 16)); var wNum = wt > 0 ? Math.max(100, Math.min(900, Math.round(wt / 100) * 100)) : 400; var prefix = (it ? "italic " : "") + wNum + " " + sz + "px "; return clean ? (prefix + '"' + clean + '", ' + fb) : (prefix + fb); }; } var ctx = g.ctx; var sz = Math.max(4, Math.min(256, px || 16)); ctx.font = g.makeCssFont(facePtr, sz, weight, italic); ctx.textBaseline = "alphabetic"; ctx.textAlign = "left"; var str = g.decodeAnsi(txtPtr, len); var m = ctx.measureText(str || "Mg"); var ascVal = (m.fontBoundingBoxAscent > 0) ? Math.ceil(m.fontBoundingBoxAscent) : Math.ceil(sz * 0.86); var descVal = (m.fontBoundingBoxDescent > 0) ? Math.ceil(m.fontBoundingBoxDescent) : Math.ceil(sz * 0.24); var topPad = Math.max(1, Math.round(sz * 0.08)); var lineH = Math.max(sz, ascVal + descVal + topPad); var advW = 0; if (str.length > 0) { var leftBear = (m.actualBoundingBoxLeft > 0) ? Math.ceil(m.actualBoundingBoxLeft) : 0; var rightBox = (m.actualBoundingBoxRight > 0) ? Math.ceil(m.actualBoundingBoxRight) : 0; advW = Math.max(1, Math.ceil(Math.max(m.width, rightBox) + leftBear)); } if (outWPtr) HEAP32[outWPtr >> 2] = advW; if (outHPtr) HEAP32[outHPtr >> 2] = lineH; if (outAscPtr) HEAP32[outAscPtr >> 2] = ascVal + topPad; return 1; }
 js_gdi_measure.sig = 'iiiiiiiiii';

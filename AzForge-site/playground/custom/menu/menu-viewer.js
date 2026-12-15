@@ -274,12 +274,16 @@
     function runInGame() {
       var doc = session.getDoc();
       var targetId = doc && doc.header ? doc.header.menuId : "";
+      var targetScript = ctx.path || ctx.name || "";
       var hostPath = session.getPageHostPath();
       if (hostPath) {
         var hostTxt = assetStore.readText(hostPath);
         if (hostTxt) {
           var hostDoc = P().parseMenuScript(hostTxt);
-          if (hostDoc && hostDoc.header && hostDoc.header.menuId) targetId = hostDoc.header.menuId;
+          if (hostDoc && hostDoc.header && hostDoc.header.menuId) {
+            targetId = hostDoc.header.menuId;
+            targetScript = hostPath;
+          }
         }
       }
       if (!targetId) {
@@ -290,13 +294,21 @@
         if (ctx.onNotify) ctx.onNotify(T("Движок не готов", "Engine unavailable"), T("Сначала дождись загрузки WASM-игры", "Wait for the WASM game engine to boot"), "warn");
         return;
       }
+      var scriptRel = P().normRel(targetScript).replace(/^resmod\//i, "").replace(/^data\//i, "");
+      var reloadEdited = false;
+      if (dirty || (ctx.source === "project")) {
+        reloadEdited = true;
+      } else if (scriptRel && assetStore.resolveAssetMeta) {
+        var am = assetStore.resolveAssetMeta(scriptRel);
+        if (am && (am.inResmod || am.memfsEdited)) reloadEdited = true;
+      }
       var exec = function () {
-        var cmd = "m_show " + targetId;
+        var cmd = "m_show " + targetId + ((reloadEdited && scriptRel) ? (" " + scriptRel) : "");
         var ok = win.AzExecConsole(cmd);
         if (ctx.onNotify) {
           ctx.onNotify(
             ok ? T("Меню открыто в игре", "Menu opened in game") : T("Игра ещё не запущена", "Game not running"),
-            ok ? cmd : T("Нажми Play в окне игры или дождись загрузки", "Start the game first"),
+            ok ? ("m_show " + targetId) : T("Нажми Play в окне игры или дождись загрузки", "Start the game first"),
             ok ? "ok" : "warn"
           );
         }

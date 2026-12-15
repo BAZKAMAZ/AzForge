@@ -204,6 +204,15 @@
         continue;
       }
       if (c === 34) { // '"'
+        // Guard against orphan closing quotes left behind when the first line of a multiline string
+        // was commented out with // (e.g. `//$end_title "GREEN PART 1\nCOMPLETED"` in level_1.txt).
+        if (p > 0) {
+          var prevC = t.charCodeAt(p - 1);
+          if (prevC !== 32 && prevC !== 9 && prevC !== 13 && prevC !== 10 && prevC !== 123 && prevC !== 125) {
+            p++;
+            continue;
+          }
+        }
         var q = t.indexOf('"', p + 1);
         var stop = q === -1 ? len : q;
         var sval = t.slice(p + 1, stop);
@@ -805,10 +814,20 @@
     for (var i = 0; i < root.children.length; i++) {
       var n = root.children[i];
       if (n.key !== "monster" || !n.isBlock()) continue;
+      var posNode = n.find("pos");
+      var posVals = [];
+      if (posNode && posNode.values.length) {
+        for (var pi = 0; pi < posNode.values.length; pi++) {
+          posVals.push(toFloat(posNode.values[pi], 0));
+        }
+      }
       out.push({
         name: n.str("name"),
-        col: n.num("pos", 0, 0),
-        row: n.num("pos", 0, 1),
+        col: posVals.length > 0 ? posVals[0] : 0,
+        row: posVals.length > 1 ? posVals[1] : 0,
+        pos3: posVals.length > 2 ? posVals[2] : 0,
+        pos4: posVals.length > 3 ? posVals[3] : 0,
+        posVals: posVals,
         dir: Math.trunc(n.num("dir", 1)),
         level: Math.trunc(n.num("level", 0)),
         posLerp: n.num("pos_lerp", 0),
@@ -862,6 +881,14 @@
   function parseBonusRes(text) {
     var map = Object.create(null);
     var root = parseScript(text);
+    var fxNode = root.find("bonus_fx");
+    var fx = {
+      texture: fxNode ? fxNode.str("texture") : "textures/bonus/bonus_glow.tga",
+      texture2: fxNode ? (fxNode.str("texture2") || fxNode.str("texture")) : "textures/bonus/bonus_glow.tga",
+      size: fxNode ? fxNode.num("size", 0.34) : 0.34,
+      rotSpeed: fxNode ? fxNode.num("rot_speed", 1.0) : 1.0
+    };
+    Object.defineProperty(map, "_fx", { value: fx, enumerable: false, configurable: true, writable: true });
     var block = root.find("bonuses");
     if (!block) return map;
     var items = block.findAll("bonus");
@@ -871,12 +898,33 @@
       var resId = b.str("res_id");
       var key = resId || name;
       if (!key) continue;
+      var gc1 = null, gc2 = null;
+      var gn1 = b.find("glow_color");
+      if (gn1 && gn1.values.length >= 3) {
+        gc1 = [
+          toFloat(gn1.values[0], 1),
+          toFloat(gn1.values[1], 1),
+          toFloat(gn1.values[2], 1),
+          gn1.values.length >= 4 ? toFloat(gn1.values[3], 1) : 1
+        ];
+      }
+      var gn2 = b.find("glow_color2");
+      if (gn2 && gn2.values.length >= 3) {
+        gc2 = [
+          toFloat(gn2.values[0], 1),
+          toFloat(gn2.values[1], 1),
+          toFloat(gn2.values[2], 1),
+          gn2.values.length >= 4 ? toFloat(gn2.values[3], 1) : 1
+        ];
+      }
       var rec = {
         name: key,
         baseName: name || key,
         modelRel: b.str("model"),
         textureRel: b.str("texture"),
-        iconRel: b.str("icon")
+        iconRel: b.str("icon"),
+        glowColor: gc1,
+        glowColor2: gc2
       };
       map[key] = rec;
       if (name && !map[name]) map[name] = rec;
